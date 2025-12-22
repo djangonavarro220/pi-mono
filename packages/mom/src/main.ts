@@ -3,6 +3,7 @@
 import type { ChatInputCommandInteraction, ModalSubmitInteraction } from "discord.js";
 import { join, resolve } from "path";
 import { type AgentRunner, getOrCreateRunner, getOrCreateRunnerForTransport, initializeModel } from "./agent.js";
+import { getOrCreateCodexRunner } from "./codex/runner.js";
 import { MomSettingsManager, syncLogToContext } from "./context.js";
 import { downloadChannel } from "./download.js";
 import { createEventsWatcher } from "./events.js";
@@ -25,6 +26,7 @@ import { createSlackContext } from "./transport/slack/index.js";
 import type { TransportContext } from "./transport/types.js";
 
 type TransportArg = "slack" | "discord";
+type AgentMode = "api" | "codex";
 
 // ============================================================================
 // Config
@@ -35,6 +37,7 @@ const MOM_SLACK_BOT_TOKEN = process.env.MOM_SLACK_BOT_TOKEN;
 const DISCORD_BOT_TOKEN = process.env.DISCORD_BOT_TOKEN;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
 const ANTHROPIC_OAUTH_TOKEN = process.env.ANTHROPIC_OAUTH_TOKEN;
+const MOM_AGENT = process.env.MOM_AGENT;
 
 interface ParsedArgs {
 	workingDir?: string;
@@ -42,6 +45,7 @@ interface ParsedArgs {
 	downloadChannel?: string;
 	transport: TransportArg;
 	model?: string;
+	agent?: AgentMode;
 }
 
 function parseArgs(): ParsedArgs {
@@ -51,6 +55,7 @@ function parseArgs(): ParsedArgs {
 	let downloadChannelId: string | undefined;
 	let transport: TransportArg = "slack";
 	let model: string | undefined;
+	let agent: AgentMode | undefined;
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
@@ -99,6 +104,24 @@ function parseArgs(): ParsedArgs {
 				process.exit(1);
 			}
 			model = next;
+		} else if (arg.startsWith("--agent=")) {
+			const value = arg.slice("--agent=".length);
+			if (value !== "api" && value !== "codex") {
+				console.error("Error: --agent must be 'api' or 'codex'");
+				process.exit(1);
+			}
+			agent = value;
+		} else if (arg === "--agent") {
+			const next = args[++i];
+			if (!next) {
+				console.error("Error: --agent requires a value (api or codex)");
+				process.exit(1);
+			}
+			if (next !== "api" && next !== "codex") {
+				console.error("Error: --agent must be 'api' or 'codex'");
+				process.exit(1);
+			}
+			agent = next;
 		} else if (!arg.startsWith("-")) {
 			workingDir = arg;
 		} else {
@@ -113,7 +136,16 @@ function parseArgs(): ParsedArgs {
 		downloadChannel: downloadChannelId,
 		transport,
 		model,
+		agent,
 	};
+}
+
+function resolveAgentMode(cliValue: AgentMode | undefined, envValue: string | undefined): AgentMode {
+	if (cliValue) return cliValue;
+	if (!envValue) return "api";
+	if (envValue === "api" || envValue === "codex") return envValue;
+	console.error("Error: MOM_AGENT must be 'api' or 'codex'");
+	process.exit(1);
 }
 
 const parsedArgs = parseArgs();
@@ -136,33 +168,45 @@ if (!parsedArgs.workingDir) {
 	console.error("  --sandbox=host|docker:<name>  Sandbox mode (default: host)");
 	console.error("  --model=provider:model-id     Model to use (default: anthropic:claude-sonnet-4-5)");
 	console.error("  --download <channel-id>       Download Slack channel history (Slack only)");
+	console.error("  --agent=api|codex             Agent backend to use (default: api)");
 	console.error("");
 	console.error("Environment variables:");
 	console.error("  MOM_MODEL                     Default model (overridden by --model)");
+	console.error("  MOM_AGENT                     Default agent backend (api or codex)");
 	process.exit(1);
 }
 
 const workingDir = parsedArgs.workingDir;
 const sandbox = parsedArgs.sandbox;
 const transport = parsedArgs.transport;
+const agentMode = resolveAgentMode(parsedArgs.agent, MOM_AGENT);
+const useCodex = agentMode === "codex";
 
-if (!ANTHROPIC_API_KEY && !ANTHROPIC_OAUTH_TOKEN) {
+if (!useCodex && !ANTHROPIC_API_KEY && !ANTHROPIC_OAUTH_TOKEN) {
 	console.error("Missing env: ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN");
 	process.exit(1);
 }
 
-try {
-	initializeModel(parsedArgs.model, workingDir);
-} catch (err) {
-	console.error(err instanceof Error ? err.message : String(err));
-	process.exit(1);
+if (!useCodex) {
+	try {
+		initializeModel(parsedArgs.model, workingDir);
+	} catch (err) {
+		console.error(err instanceof Error ? err.message : String(err));
+		process.exit(1);
+	}
 }
 
-await validateSandbox(sandbox);
+if (!useCodex) {
+	await validateSandbox(sandbox);
+}
 
 if (transport === "discord") {
-	await startDiscordBot({ workingDir, sandbox });
+	await startDiscordBot({ workingDir, sandbox, useCodex });
 } else {
+	if (useCodex) {
+		console.error("Error: codex agent is only supported with --transport=discord");
+		process.exit(1);
+	}
 	await startSlackBot({ workingDir, sandbox });
 }
 
@@ -334,7 +378,15 @@ async function startSlackBot({ workingDir, sandbox }: { workingDir: string; sand
 // Discord transport
 // ============================================================================
 
-async function startDiscordBot({ workingDir, sandbox }: { workingDir: string; sandbox: SandboxConfig }): Promise<void> {
+async function startDiscordBot({
+	workingDir,
+	sandbox,
+	useCodex,
+}: {
+	workingDir: string;
+	sandbox: SandboxConfig;
+	useCodex: boolean;
+}): Promise<void> {
 	if (!DISCORD_BOT_TOKEN) {
 		console.error("Missing env: DISCORD_BOT_TOKEN");
 		process.exit(1);
@@ -388,15 +440,17 @@ async function startDiscordBot({ workingDir, sandbox }: { workingDir: string; sa
 
 		log.logUserMessage(logCtx, ctx.message.text);
 
-		const runner = getOrCreateRunnerForTransport(
-			sandbox,
-			"discord",
-			runnerKey,
-			ctx.channelDir,
-			workingDir,
-			() => ({ updateDiscordProfile: async (updates) => bot.updateProfile(updates) }),
-			() => ({ addReaction: (channelId, messageId, emoji) => bot.addReaction(channelId, messageId, emoji) }),
-		);
+		const runner = useCodex
+			? getOrCreateCodexRunner(runnerKey, { workingDir })
+			: getOrCreateRunnerForTransport(
+					sandbox,
+					"discord",
+					runnerKey,
+					ctx.channelDir,
+					workingDir,
+					() => ({ updateDiscordProfile: async (updates) => bot.updateProfile(updates) }),
+					() => ({ addReaction: (channelId, messageId, emoji) => bot.addReaction(channelId, messageId, emoji) }),
+				);
 		activeRuns.set(runnerKey, { runner, stopRequested: false });
 
 		try {

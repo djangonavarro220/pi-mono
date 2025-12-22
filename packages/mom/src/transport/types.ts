@@ -95,6 +95,7 @@ export interface TransportContext {
 	// Messaging API
 	send(target: ReplyTarget, text: string, opts?: { log?: boolean }): Promise<void>;
 	replaceResponse(text: string): Promise<void>;
+	sendReport?: (title: string, fields: Array<{ name: string; value: string }>, footer?: string) => Promise<void>;
 
 	setTyping(isTyping: boolean): Promise<void>;
 	setWorking(working: boolean): Promise<void>;

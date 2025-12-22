@@ -192,6 +192,24 @@ function getMemory(workingDir: string, channelDir: string): string {
 	return parts.join("\n\n");
 }
 
+function getSkillsFromDir(dir: string, source: string): Skill[] {
+	const result = loadSkillsFromDir({ dir, source }) as unknown;
+	if (Array.isArray(result)) {
+		return result as Skill[];
+	}
+	if (isLoadSkillsResult(result)) {
+		return result.skills;
+	}
+	return [];
+}
+
+function isLoadSkillsResult(value: unknown): value is { skills: Skill[] } {
+	if (!value || typeof value !== "object") return false;
+	if (!("skills" in value)) return false;
+	const skillsValue = (value as { skills?: unknown }).skills;
+	return Array.isArray(skillsValue);
+}
+
 function loadMomSkills(workingDir: string, channelDir: string, workspacePath: string): Skill[] {
 	const skillMap = new Map<string, Skill>();
 
@@ -207,7 +225,7 @@ function loadMomSkills(workingDir: string, channelDir: string, workspacePath: st
 
 	// Load workspace-level skills (global)
 	const workspaceSkillsDir = join(hostWorkspacePath, "skills");
-	for (const skill of loadSkillsFromDir({ dir: workspaceSkillsDir, source: "workspace" }).skills) {
+	for (const skill of getSkillsFromDir(workspaceSkillsDir, "workspace")) {
 		// Translate paths to container paths for system prompt
 		skill.filePath = translatePath(skill.filePath);
 		skill.baseDir = translatePath(skill.baseDir);
@@ -216,7 +234,7 @@ function loadMomSkills(workingDir: string, channelDir: string, workspacePath: st
 
 	// Load channel-specific skills (override workspace skills on collision)
 	const channelSkillsDir = join(channelDir, "skills");
-	for (const skill of loadSkillsFromDir({ dir: channelSkillsDir, source: "channel" }).skills) {
+	for (const skill of getSkillsFromDir(channelSkillsDir, "channel")) {
 		skill.filePath = translatePath(skill.filePath);
 		skill.baseDir = translatePath(skill.baseDir);
 		skillMap.set(skill.name, skill);

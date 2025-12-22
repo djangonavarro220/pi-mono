@@ -20,6 +20,7 @@
 		"prepublishOnly": "npm run clean && npm run build"
 	},
 	"dependencies": {
+		"@openai/codex-sdk": "^0.77.0",
 		"@anthropic-ai/sandbox-runtime": "^0.0.16",
 		"@mariozechner/pi-agent-core": "^0.27.2",
 		"@mariozechner/pi-ai": "^0.27.2",

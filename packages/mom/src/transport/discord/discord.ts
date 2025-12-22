@@ -710,6 +710,28 @@ export class MomDiscordBot {
 			}
 		};
 
+		const sendReport = async (
+			title: string,
+			fields: Array<{ name: string; value: string }>,
+			footer?: string,
+		): Promise<void> => {
+			const embed = new EmbedBuilder().setTitle(title).setColor(0x2b2d31);
+			for (const field of fields) {
+				embed.addFields({ name: field.name, value: field.value, inline: false });
+			}
+			if (footer) {
+				embed.setFooter({ text: footer });
+			}
+			const thread = await getOrCreateThread();
+			if (thread) {
+				const msg = await thread.send({ embeds: [embed] });
+				secondaryMessages.push(msg);
+			} else {
+				const msg = await params.postEmbed(embed);
+				secondaryMessages.push(msg);
+			}
+		};
+
 		const sendUsageSummary = async (data: UsageSummaryData, formatterOutput?: FormatterOutput): Promise<void> => {
 			const formatNum = (n: number) => n.toLocaleString();
 			const formatCost = (n: number) => `$${n.toFixed(4)}`;
@@ -872,6 +894,7 @@ export class MomDiscordBot {
 			},
 
 			sendToolResult,
+			sendReport,
 			sendUsageSummary,
 			addStopControl: addStopButton,
 			removeStopControl: removeStopButton,
