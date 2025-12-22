@@ -80,6 +80,7 @@ export interface MomDiscordConfig {
 	botToken: string;
 	workingDir: string;
 	settingsManager?: MomSettingsManager;
+	respondAllMessages?: boolean;
 }
 
 export class MomDiscordBot {
@@ -144,6 +145,7 @@ export class MomDiscordBot {
 
 			const isDM = message.guild === null;
 			const isMentioned = this.client.user ? message.mentions.has(this.client.user) : false;
+			const respondAll = config.respondAllMessages ?? false;
 
 			// Cache channel names on-the-fly (important for threads, which aren't included in guild.channels.fetch()).
 			if (!isDM && "name" in message.channel) {
@@ -195,7 +197,7 @@ export class MomDiscordBot {
 					config.workingDir,
 				);
 				await this.handler.onDirectMessage(ctx);
-			} else if (isMentioned) {
+			} else if (isMentioned || respondAll) {
 				const ctx = await this.createContextFromMessage(
 					message,
 					attachments,

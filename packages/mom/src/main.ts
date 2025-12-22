@@ -38,6 +38,7 @@ const DISCORD_BOT_TOKEN = process.env.DISCORD_BOT_TOKEN;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
 const ANTHROPIC_OAUTH_TOKEN = process.env.ANTHROPIC_OAUTH_TOKEN;
 const MOM_AGENT = process.env.MOM_AGENT;
+const MOM_RESPOND_ALL = process.env.MOM_RESPOND_ALL;
 
 interface ParsedArgs {
 	workingDir?: string;
@@ -46,6 +47,7 @@ interface ParsedArgs {
 	transport: TransportArg;
 	model?: string;
 	agent?: AgentMode;
+	respondAll: boolean;
 }
 
 function parseArgs(): ParsedArgs {
@@ -56,6 +58,7 @@ function parseArgs(): ParsedArgs {
 	let transport: TransportArg = "slack";
 	let model: string | undefined;
 	let agent: AgentMode | undefined;
+	let respondAll = false;
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
@@ -122,6 +125,8 @@ function parseArgs(): ParsedArgs {
 				process.exit(1);
 			}
 			agent = next;
+		} else if (arg === "--respond-all") {
+			respondAll = true;
 		} else if (!arg.startsWith("-")) {
 			workingDir = arg;
 		} else {
@@ -137,6 +142,7 @@ function parseArgs(): ParsedArgs {
 		transport,
 		model,
 		agent,
+		respondAll,
 	};
 }
 
@@ -169,10 +175,12 @@ if (!parsedArgs.workingDir) {
 	console.error("  --model=provider:model-id     Model to use (default: anthropic:claude-sonnet-4-5)");
 	console.error("  --download <channel-id>       Download Slack channel history (Slack only)");
 	console.error("  --agent=api|codex             Agent backend to use (default: api)");
+	console.error("  --respond-all                 Respond to all messages in Discord channels");
 	console.error("");
 	console.error("Environment variables:");
 	console.error("  MOM_MODEL                     Default model (overridden by --model)");
 	console.error("  MOM_AGENT                     Default agent backend (api or codex)");
+	console.error("  MOM_RESPOND_ALL               Respond to all Discord messages (true/false)");
 	process.exit(1);
 }
 
@@ -181,6 +189,8 @@ const sandbox = parsedArgs.sandbox;
 const transport = parsedArgs.transport;
 const agentMode = resolveAgentMode(parsedArgs.agent, MOM_AGENT);
 const useCodex = agentMode === "codex";
+const settingsManager = new MomSettingsManager(workingDir);
+const respondAllMessages = resolveRespondAll(parsedArgs.respondAll, MOM_RESPOND_ALL, settingsManager);
 
 if (!useCodex && !ANTHROPIC_API_KEY && !ANTHROPIC_OAUTH_TOKEN) {
 	console.error("Missing env: ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN");
@@ -201,13 +211,27 @@ if (!useCodex) {
 }
 
 if (transport === "discord") {
-	await startDiscordBot({ workingDir, sandbox, useCodex });
+	await startDiscordBot({ workingDir, sandbox, useCodex, respondAllMessages });
 } else {
 	if (useCodex) {
 		console.error("Error: codex agent is only supported with --transport=discord");
 		process.exit(1);
 	}
 	await startSlackBot({ workingDir, sandbox });
+}
+
+function resolveRespondAll(
+	flag: boolean,
+	envValue: string | undefined,
+	manager: MomSettingsManager,
+): boolean {
+	if (flag) return true;
+	if (typeof envValue === "string") {
+		const normalized = envValue.trim().toLowerCase();
+		if (normalized === "1" || normalized === "true" || normalized === "yes") return true;
+		if (normalized === "0" || normalized === "false" || normalized === "no") return false;
+	}
+	return manager.getRespondAllMessages() ?? false;
 }
 
 // ============================================================================
@@ -382,10 +406,12 @@ async function startDiscordBot({
 	workingDir,
 	sandbox,
 	useCodex,
+	respondAllMessages,
 }: {
 	workingDir: string;
 	sandbox: SandboxConfig;
 	useCodex: boolean;
+	respondAllMessages: boolean;
 }): Promise<void> {
 	if (!DISCORD_BOT_TOKEN) {
 		console.error("Missing env: DISCORD_BOT_TOKEN");
@@ -529,7 +555,7 @@ async function startDiscordBot({
 				await handleDiscordContext(ctx);
 			},
 		},
-		{ botToken: DISCORD_BOT_TOKEN, workingDir, settingsManager },
+		{ botToken: DISCORD_BOT_TOKEN, workingDir, settingsManager, respondAllMessages },
 	);
 
 	// Slash command handlers

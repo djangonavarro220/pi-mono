@@ -337,6 +337,7 @@ export interface MomSettings {
 	dmAllowlist?: string[];
 	showDetails?: boolean;
 	showToolResults?: boolean;
+	respondAllMessages?: boolean;
 }
 
 const DEFAULT_COMPACTION: MomCompactionSettings = {
@@ -497,6 +498,13 @@ export class MomSettingsManager {
 
 	get showToolResults(): boolean {
 		return this.settings.showToolResults ?? true;
+	}
+
+	getRespondAllMessages(): boolean | undefined {
+		if (typeof this.settings.respondAllMessages === "boolean") {
+			return this.settings.respondAllMessages;
+		}
+		return undefined;
 	}
 
 	setDiscordProfile(profile: Partial<DiscordProfileSettings>): void {
