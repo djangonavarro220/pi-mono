@@ -1,4 +1,6 @@
 import type { Usage } from "@openai/codex-sdk";
+import { existsSync, readFileSync, readdirSync, statSync } from "fs";
+import { join } from "path";
 import type { CodexArtifact } from "../../codex/bridge.js";
 import type { TransportContext, UsageSummaryData } from "../types.js";
 
@@ -104,15 +106,10 @@ export class CodexMessageRenderer {
 
 		const usageSummary = buildUsageSummary(this.usage);
 		if (usageSummary && this.ctx.sendUsageSummary) {
+			const rateLimits = this.sessionId ? getLatestRateLimits(this.sessionId) : null;
 			await this.ctx.sendUsageSummary(usageSummary, {
 				title: "Usage Summary",
-				fields: [
-					{
-						name: "Tokens",
-						value: `\`${usageSummary.tokens.input}\` in  \`${usageSummary.tokens.output}\` out`,
-						inline: true,
-					},
-				],
+				fields: buildUsageFields(usageSummary, rateLimits),
 			});
 		}
 	}
@@ -148,6 +145,161 @@ function buildUsageSummary(usage: Usage | null): UsageSummaryData | null {
 		cache: { read: usage.cached_input_tokens, write: 0 },
 		context: { used: 0, max: 0, percent: "0.0%" },
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+}
+
+type RateLimitInfo = {
+	primaryUsedPercent?: number;
+	secondaryUsedPercent?: number;
+	primaryResetsAt?: number;
+	secondaryResetsAt?: number;
+};
+
+function buildUsageFields(
+	usageSummary: UsageSummaryData,
+	rateLimits: RateLimitInfo | null,
+): Array<{ name: string; value: string; inline?: boolean }> {
+	const fields: Array<{ name: string; value: string; inline?: boolean }> = [
+		{
+			name: "Tokens",
+			value: `\`${usageSummary.tokens.input}\` in  \`${usageSummary.tokens.output}\` out`,
+			inline: true,
+		},
+	];
+
+	if (rateLimits) {
+		const primary = formatRateLimit("Primary", rateLimits.primaryUsedPercent, rateLimits.primaryResetsAt);
+		const secondary = formatRateLimit("Secondary", rateLimits.secondaryUsedPercent, rateLimits.secondaryResetsAt);
+		if (primary) fields.push(primary);
+		if (secondary) fields.push(secondary);
+	}
+
+	return fields;
+}
+
+function formatRateLimit(
+	label: string,
+	usedPercent?: number,
+	resetsAt?: number,
+): { name: string; value: string; inline?: boolean } | null {
+	if (usedPercent === undefined) return null;
+	const remaining = Math.max(0, Math.round(100 - usedPercent));
+	const resetText = resetsAt ? `, resets in ${formatRelativeDuration(resetsAt)}` : "";
+	return {
+		name: `${label} Window`,
+		value: `\`${usedPercent}%\` used (\`${remaining}%\` remaining)${resetText}`,
+		inline: true,
+	};
+}
+
+function formatRelativeDuration(epochSeconds: number): string {
+	const now = Date.now();
+	const targetMs = epochSeconds * 1000;
+	const diffMs = Math.max(0, targetMs - now);
+	const totalMinutes = Math.ceil(diffMs / (60 * 1000));
+
+	const minutesPerDay = 24 * 60;
+	const minutesPerHour = 60;
+	const days = Math.floor(totalMinutes / minutesPerDay);
+	const hours = Math.floor((totalMinutes % minutesPerDay) / minutesPerHour);
+	const minutes = totalMinutes % minutesPerHour;
+
+	const parts: string[] = [];
+	if (days > 0) parts.push(`${days}d`);
+	if (hours > 0) parts.push(`${hours}h`);
+	if (minutes > 0 || parts.length === 0) parts.push(`${minutes}m`);
+
+	return parts.join(" ");
+}
+
+function getLatestRateLimits(sessionId: string): RateLimitInfo | null {
+	const home = process.env.HOME;
+	if (!home) return null;
+	const sessionsDir = join(home, ".codex", "sessions");
+	const sessionFile = findSessionFile(sessionsDir, sessionId);
+	if (!sessionFile) return null;
+
+	try {
+		const content = readFileSync(sessionFile, "utf-8");
+		const lines = content.trim().split("\n");
+		for (let i = lines.length - 1; i >= 0; i--) {
+			const line = lines[i]?.trim();
+			if (!line) continue;
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(line);
+			} catch {
+				continue;
+			}
+			const tokenCount = extractTokenCount(parsed);
+			if (tokenCount) return tokenCount;
+		}
+	} catch {
+		return null;
+	}
+
+	return null;
+}
+
+function findSessionFile(root: string, sessionId: string): string | null {
+	if (!existsSync(root)) return null;
+	const queue: string[] = [root];
+	while (queue.length > 0) {
+		const current = queue.shift();
+		if (!current) continue;
+		let entries: string[];
+		try {
+			entries = readdirSync(current);
+		} catch {
+			continue;
+		}
+		for (const entry of entries) {
+			const full = join(current, entry);
+			let stats;
+			try {
+				stats = statSync(full);
+			} catch {
+				continue;
+			}
+			if (stats.isDirectory()) {
+				queue.push(full);
+				continue;
+			}
+			if (!entry.endsWith(".jsonl")) continue;
+			try {
+				const content = readFileSync(full, "utf-8");
+				if (content.includes(sessionId)) {
+					return full;
+				}
+			} catch {
+				continue;
+			}
+		}
+	}
+	return null;
+}
+
+function extractTokenCount(value: unknown): RateLimitInfo | null {
+	if (!value || typeof value !== "object") return null;
+	const record = value as {
+		type?: string;
+		payload?: {
+			type?: string;
+			rate_limits?: {
+				primary?: { used_percent?: number; resets_at?: number };
+				secondary?: { used_percent?: number; resets_at?: number };
+			};
+		};
+	};
+	if (record.type !== "event_msg") return null;
+	if (record.payload?.type !== "token_count") return null;
+	const rateLimits = record.payload.rate_limits;
+	if (!rateLimits) return null;
+	return {
+		primaryUsedPercent: rateLimits.primary?.used_percent,
+		secondaryUsedPercent: rateLimits.secondary?.used_percent,
+		primaryResetsAt: rateLimits.primary?.resets_at,
+		secondaryResetsAt: rateLimits.secondary?.resets_at,
 	};
 }
 
