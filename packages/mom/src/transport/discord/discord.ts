@@ -38,6 +38,8 @@ const DISCORD_SECONDARY_MAX_CHARS = 2000;
 const DISCORD_EMBED_TITLE_MAX_CHARS = 256;
 const DISCORD_EMBED_ARGS_MAX_CHARS = 1000;
 const DISCORD_EMBED_DESCRIPTION_MAX_CHARS = 3900;
+const DISCORD_EMBED_FIELD_VALUE_MAX_CHARS = 1024;
+const DISCORD_EMBED_MAX_CHARS = 6000;
 const MAX_EVENT_QUEUE_SIZE = 5;
 
 type QueuedWork = () => Promise<void>;
@@ -547,6 +549,150 @@ export class MomDiscordBot {
 		return parts;
 	}
 
+	private splitTextForEmbed(text: string, maxLen: number): string[] {
+		const trimmed = text.trimEnd();
+		if (trimmed.startsWith("```") && trimmed.endsWith("```")) {
+			const firstNewline = trimmed.indexOf("\n");
+			const lastFence = trimmed.lastIndexOf("```");
+			if (firstNewline > -1 && lastFence > firstNewline) {
+				const fenceLine = trimmed.slice(0, firstNewline);
+				const lang = fenceLine.slice(3);
+				let inner = trimmed.slice(firstNewline + 1, lastFence);
+				if (inner.endsWith("\n")) inner = inner.slice(0, -1);
+				const overhead = 8 + lang.length;
+				const chunkSize = Math.max(1, maxLen - overhead);
+				const chunks = this.splitMessage(inner, chunkSize);
+				return chunks.map((chunk) => `\`\`\`${lang}\n${chunk}\n\`\`\``);
+			}
+		}
+		return this.splitMessage(text, maxLen);
+	}
+
+	private truncateEmbedTitle(title: string, suffix: string): string {
+		const maxLen = DISCORD_EMBED_TITLE_MAX_CHARS;
+		if (title.length + suffix.length <= maxLen) return title + suffix;
+		const trimmed = title.slice(0, Math.max(0, maxLen - suffix.length - 3));
+		return trimmed.length > 0 ? `${trimmed}...${suffix}` : title.slice(0, maxLen);
+	}
+
+	private embedTextSize(data: {
+		title?: string;
+		description?: string;
+		author?: { name?: string | null } | null;
+		footer?: { text?: string | null } | null;
+		fields?: Array<{ name: string; value: string }>;
+	}): number {
+		let size = 0;
+		if (data.title) size += data.title.length;
+		if (data.description) size += data.description.length;
+		if (data.author?.name) size += data.author.name.length;
+		if (data.footer?.text) size += data.footer.text.length;
+		if (data.fields) {
+			for (const field of data.fields) {
+				size += field.name.length + field.value.length;
+			}
+		}
+		return size;
+	}
+
+	private splitEmbed(embed: EmbedBuilder): EmbedBuilder[] {
+		const data = embed.toJSON();
+		const base = {
+			title: data.title,
+			color: data.color,
+			author: data.author ?? undefined,
+			footer: data.footer ?? undefined,
+			url: data.url,
+			timestamp: data.timestamp,
+			thumbnail: data.thumbnail?.url,
+			image: data.image?.url,
+		};
+
+		const descriptionChunks = data.description
+			? this.splitTextForEmbed(data.description, DISCORD_EMBED_DESCRIPTION_MAX_CHARS)
+			: [];
+		const fields = (data.fields ?? []).flatMap((field) => {
+			const chunks = this.splitTextForEmbed(field.value, DISCORD_EMBED_FIELD_VALUE_MAX_CHARS);
+			return chunks.map((chunk, idx) => ({
+				name: idx === 0 ? field.name : this.truncateEmbedTitle(field.name, " (cont.)"),
+				value: chunk,
+				inline: field.inline ?? false,
+			}));
+		});
+
+		const chunks: Array<{
+			title?: string;
+			description?: string;
+			color?: number;
+			author?: typeof base.author;
+			footer?: typeof base.footer;
+			url?: string;
+			timestamp?: string;
+			thumbnail?: string;
+			image?: string;
+			fields: Array<{ name: string; value: string; inline?: boolean }>;
+		}> = [];
+
+		const createChunk = (index: number) => ({
+			title: base.title && index > 0 ? this.truncateEmbedTitle(base.title, ` (cont. ${index + 1})`) : base.title,
+			description: undefined as string | undefined,
+			color: base.color,
+			author: base.author,
+			footer: base.footer,
+			url: base.url,
+			timestamp: base.timestamp,
+			thumbnail: base.thumbnail,
+			image: base.image,
+			fields: [] as Array<{ name: string; value: string; inline?: boolean }>,
+		});
+
+		let current = createChunk(0);
+		for (const desc of descriptionChunks) {
+			if (current.description || current.fields.length > 0) {
+				chunks.push(current);
+				current = createChunk(chunks.length);
+			}
+			current.description = desc;
+		}
+
+		for (const field of fields) {
+			const nextFields = [...current.fields, field];
+			const size = this.embedTextSize({
+				title: current.title,
+				description: current.description,
+				author: current.author ?? undefined,
+				footer: current.footer ?? undefined,
+				fields: nextFields,
+			});
+			if (size > DISCORD_EMBED_MAX_CHARS && current.fields.length > 0) {
+				chunks.push(current);
+				current = createChunk(chunks.length);
+			}
+			current.fields.push(field);
+		}
+
+		if (current.description || current.fields.length > 0 || current.title) {
+			chunks.push(current);
+		}
+
+		if (chunks.length <= 1) return [embed];
+
+		return chunks.map((chunk) => {
+			const builder = new EmbedBuilder();
+			if (chunk.title) builder.setTitle(chunk.title);
+			if (chunk.description) builder.setDescription(chunk.description);
+			if (chunk.color !== undefined) builder.setColor(chunk.color);
+			if (chunk.author) builder.setAuthor(chunk.author);
+			if (chunk.footer) builder.setFooter(chunk.footer);
+			if (chunk.url) builder.setURL(chunk.url);
+			if (chunk.thumbnail) builder.setThumbnail(chunk.thumbnail);
+			if (chunk.image) builder.setImage(chunk.image);
+			if (chunk.timestamp) builder.setTimestamp(new Date(chunk.timestamp));
+			if (chunk.fields.length > 0) builder.addFields(chunk.fields);
+			return builder;
+		});
+	}
+
 	private createDiscordContext(params: {
 		workingDir: string;
 		channelDir: string;
@@ -656,6 +802,19 @@ export class MomDiscordBot {
 			}
 		};
 
+		const sendEmbeds = async (
+			post: (embed: EmbedBuilder) => Promise<Message>,
+			embed: EmbedBuilder,
+		): Promise<Message[]> => {
+			const parts = this.splitEmbed(embed);
+			const messages: Message[] = [];
+			for (const part of parts) {
+				const msg = await post(part);
+				messages.push(msg);
+			}
+			return messages;
+		};
+
 		const addStopButton = async (): Promise<void> => {
 			const stopButton = new ButtonBuilder()
 				.setCustomId(`mom-stop-${params.message.channelId}`)
@@ -702,14 +861,35 @@ export class MomDiscordBot {
 
 			const thread = await getOrCreateThread();
 			if (thread) {
-				const msg = await thread.send({ embeds: [embed] });
-				secondaryMessages.push(msg);
+				const msgs = await sendEmbeds((part) => thread.send({ embeds: [part] }), embed);
+				secondaryMessages.push(...msgs);
 			} else {
-				const msg = await params.postEmbed(embed);
-				secondaryMessages.push(msg);
+				const msgs = await sendEmbeds(params.postEmbed, embed);
+				secondaryMessages.push(...msgs);
 			}
 		};
 
+		const sendReport = async (
+			title: string,
+			fields: Array<{ name: string; value: string }>,
+			footer?: string,
+		): Promise<void> => {
+			const embed = new EmbedBuilder().setTitle(title).setColor(0x2b2d31);
+			for (const field of fields) {
+				embed.addFields({ name: field.name, value: field.value, inline: false });
+			}
+			if (footer) {
+				embed.setFooter({ text: footer });
+			}
+			const thread = await getOrCreateThread();
+			if (thread) {
+				const msgs = await sendEmbeds((part) => thread.send({ embeds: [part] }), embed);
+				secondaryMessages.push(...msgs);
+			} else {
+				const msgs = await sendEmbeds(params.postEmbed, embed);
+				secondaryMessages.push(...msgs);
+			}
+		};
 		const sendUsageSummary = async (data: UsageSummaryData, formatterOutput?: FormatterOutput): Promise<void> => {
 			const formatNum = (n: number) => n.toLocaleString();
 			const formatCost = (n: number) => `$${n.toFixed(4)}`;
@@ -729,8 +909,8 @@ export class MomDiscordBot {
 					embed.setFooter({ text: formatterOutput.footer });
 				}
 
-				const summaryMsg = await params.postEmbed(embed);
-				secondaryMessages.push(summaryMsg);
+				const summaryMsgs = await sendEmbeds(params.postEmbed, embed);
+				secondaryMessages.push(...summaryMsgs);
 				return;
 			}
 
@@ -766,8 +946,8 @@ export class MomDiscordBot {
 				text: `In: ${formatCost(data.cost.input)} | Out: ${formatCost(data.cost.output)} | Cache read: ${formatCost(data.cost.cacheRead)} | Cache write: ${formatCost(data.cost.cacheWrite)}`,
 			});
 
-			const summaryMsg = await params.postEmbed(embed);
-			secondaryMessages.push(summaryMsg);
+			const summaryMsgs = await sendEmbeds(params.postEmbed, embed);
+			secondaryMessages.push(...summaryMsgs);
 		};
 
 		return {
