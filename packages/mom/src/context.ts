@@ -20,7 +20,7 @@ import {
 	type SessionHeader,
 	type SessionMessageEntry,
 	type ThinkingLevelChangeEntry,
-} from "@mariozechner/pi-coding-agent";
+} from "@mariozechner/pi-coding-agent/core/session-manager";
 import { randomBytes } from "crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
@@ -69,13 +69,15 @@ export class MomSessionManager {
 			// New session - write header immediately
 			this.sessionId = uuidv4();
 			if (initialModel) {
-				this.writeSessionHeader(initialModel);
+				this.writeSessionHeader();
+				this.saveModelChange(initialModel.provider, initialModel.id);
+				this.saveThinkingLevelChange(initialModel.thinkingLevel || "off");
 			}
 		}
 	}
 
 	/** Write session header to file (called on new session creation) */
-	private writeSessionHeader(model: { provider: string; id: string; thinkingLevel?: string }): void {
+	private writeSessionHeader(): void {
 		this.sessionInitialized = true;
 
 		const entry: SessionHeader = {
@@ -83,9 +85,6 @@ export class MomSessionManager {
 			id: this.sessionId,
 			timestamp: new Date().toISOString(),
 			cwd: this.channelDir,
-			provider: model.provider,
-			modelId: model.id,
-			thinkingLevel: model.thinkingLevel || "off",
 		};
 
 		this.inMemoryEntries.push(entry);
@@ -131,12 +130,22 @@ export class MomSessionManager {
 			id: this.sessionId,
 			timestamp: new Date().toISOString(),
 			cwd: this.channelDir,
-			provider: state.model?.provider || "unknown",
-			modelId: state.model?.id || "unknown",
-			thinkingLevel: state.thinkingLevel,
 		};
 
 		this.inMemoryEntries.push(entry);
+		if (state.model) {
+			this.inMemoryEntries.push({
+				type: "model_change",
+				timestamp: new Date().toISOString(),
+				provider: state.model.provider,
+				modelId: state.model.id,
+			});
+		}
+		this.inMemoryEntries.push({
+			type: "thinking_level_change",
+			timestamp: new Date().toISOString(),
+			thinkingLevel: state.thinkingLevel,
+		});
 		for (const pending of this.pendingEntries) {
 			this.inMemoryEntries.push(pending);
 		}

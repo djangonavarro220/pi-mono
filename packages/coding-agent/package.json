@@ -17,6 +17,26 @@
 			"types": "./dist/index.d.ts",
 			"import": "./dist/index.js"
 		},
+		"./core/agent-session": {
+			"types": "./dist/core/agent-session.d.ts",
+			"import": "./dist/core/agent-session.js"
+		},
+		"./core/messages": {
+			"types": "./dist/core/messages.d.ts",
+			"import": "./dist/core/messages.js"
+		},
+		"./core/slash-commands": {
+			"types": "./dist/core/slash-commands.d.ts",
+			"import": "./dist/core/slash-commands.js"
+		},
+		"./core/skills": {
+			"types": "./dist/core/skills.d.ts",
+			"import": "./dist/core/skills.js"
+		},
+		"./core/session-manager": {
+			"types": "./dist/core/session-manager.d.ts",
+			"import": "./dist/core/session-manager.js"
+		},
 		"./hooks": {
 			"types": "./dist/core/hooks/index.d.ts",
 			"import": "./dist/core/hooks/index.js"

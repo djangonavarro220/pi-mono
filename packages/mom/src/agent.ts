@@ -1,12 +1,17 @@
 import { Agent, type AgentEvent, type Attachment, ProviderTransport } from "@mariozechner/pi-agent-core";
-import { type Api, getApiKey, getModels, getProviders, type KnownProvider, type Model } from "@mariozechner/pi-ai";
 import {
-	AgentSession,
-	formatSkillsForPrompt,
-	loadSkillsFromDir,
-	messageTransformer,
-	type Skill,
-} from "@mariozechner/pi-coding-agent";
+	type Api,
+	getApiKey,
+	getModels,
+	getProviders,
+	type KnownProvider,
+	type Model,
+	resolveApiKey,
+} from "@mariozechner/pi-ai";
+import { AgentSession } from "@mariozechner/pi-coding-agent/core/agent-session";
+import { messageTransformer } from "@mariozechner/pi-coding-agent/core/messages";
+import { formatSkillsForPrompt, loadSkillsFromDir, type Skill } from "@mariozechner/pi-coding-agent/core/skills";
+import { expandSlashCommand } from "@mariozechner/pi-coding-agent/core/slash-commands";
 import { spawnSync } from "child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "fs";
 import { mkdir, writeFile } from "fs/promises";
@@ -702,7 +707,7 @@ function createRunner(
 		},
 		messageTransformer,
 		transport: new ProviderTransport({
-			getApiKey: async (provider) => getApiKey(provider),
+			getApiKey: async (provider) => resolveApiKey(provider),
 		}),
 	});
 
@@ -1101,10 +1106,29 @@ function createRunner(
 				};
 				await writeFile(join(channelDir, "last_prompt.jsonl"), JSON.stringify(debugContext, null, 2));
 
-				await session.prompt(
-					userMessage,
-					imageAttachments.length > 0 ? { attachments: imageAttachments } : undefined,
-				);
+				const expandedMessage = expandSlashCommand(userMessage, [...session.fileCommands]);
+				const promptOptions =
+					imageAttachments.length > 0
+						? { attachments: imageAttachments, expandSlashCommands: false }
+						: { expandSlashCommands: false };
+
+				try {
+					await session.prompt(expandedMessage, promptOptions);
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					if (
+						message.includes("No API key found for google-gemini-cli") ||
+						message.includes("No API key found for google-antigravity")
+					) {
+						// Bypass coding-agent API key validation for Gemini OAuth providers.
+						await session.agent.prompt(
+							expandedMessage,
+							imageAttachments.length > 0 ? imageAttachments : undefined,
+						);
+					} else {
+						throw error;
+					}
+				}
 
 				// Wait for queued messages
 				await queueChain;

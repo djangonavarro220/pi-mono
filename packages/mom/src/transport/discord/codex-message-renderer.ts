@@ -1,5 +1,5 @@
 import type { Usage } from "@openai/codex-sdk";
-import { existsSync, readdirSync, readFileSync, statSync, type Stats } from "fs";
+import { existsSync, readdirSync, readFileSync, type Stats, statSync } from "fs";
 import { join } from "path";
 import type { CodexArtifact } from "../../codex/bridge.js";
 import type { TransportContext, UsageSummaryData } from "../types.js";

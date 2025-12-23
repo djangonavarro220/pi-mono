@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { resolveApiKey } from "@mariozechner/pi-ai";
 import type { ChatInputCommandInteraction, ModalSubmitInteraction } from "discord.js";
 import { join, resolve } from "path";
 import { type AgentRunner, getOrCreateRunner, getOrCreateRunnerForTransport, initializeModel } from "./agent.js";
@@ -35,8 +36,6 @@ type AgentMode = "api" | "codex";
 const MOM_SLACK_APP_TOKEN = process.env.MOM_SLACK_APP_TOKEN;
 const MOM_SLACK_BOT_TOKEN = process.env.MOM_SLACK_BOT_TOKEN;
 const DISCORD_BOT_TOKEN = process.env.DISCORD_BOT_TOKEN;
-const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
-const ANTHROPIC_OAUTH_TOKEN = process.env.ANTHROPIC_OAUTH_TOKEN;
 const MOM_AGENT = process.env.MOM_AGENT;
 const MOM_RESPOND_ALL = process.env.MOM_RESPOND_ALL;
 
@@ -192,16 +191,18 @@ const useCodex = agentMode === "codex";
 const settingsManager = new MomSettingsManager(workingDir);
 const respondAllMessages = resolveRespondAll(parsedArgs.respondAll, MOM_RESPOND_ALL, settingsManager);
 
-if (!useCodex && !ANTHROPIC_API_KEY && !ANTHROPIC_OAUTH_TOKEN) {
-	console.error("Missing env: ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN");
-	process.exit(1);
-}
-
+let configuredModel: ReturnType<typeof initializeModel> | null = null;
 if (!useCodex) {
 	try {
-		initializeModel(parsedArgs.model, workingDir);
+		configuredModel = initializeModel(parsedArgs.model, workingDir);
 	} catch (err) {
 		console.error(err instanceof Error ? err.message : String(err));
+		process.exit(1);
+	}
+	const apiKey = await resolveApiKey(configuredModel.provider);
+	if (!apiKey) {
+		console.error(`Missing credentials for provider: ${configuredModel.provider}`);
+		console.error("Set the provider's API key env var or authenticate via OAuth.");
 		process.exit(1);
 	}
 }
@@ -220,11 +221,7 @@ if (transport === "discord") {
 	await startSlackBot({ workingDir, sandbox });
 }
 
-function resolveRespondAll(
-	flag: boolean,
-	envValue: string | undefined,
-	manager: MomSettingsManager,
-): boolean {
+function resolveRespondAll(flag: boolean, envValue: string | undefined, manager: MomSettingsManager): boolean {
 	if (flag) return true;
 	if (typeof envValue === "string") {
 		const normalized = envValue.trim().toLowerCase();
