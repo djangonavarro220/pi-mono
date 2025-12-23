@@ -1,5 +1,5 @@
 import type { Usage } from "@openai/codex-sdk";
-import { existsSync, readFileSync, readdirSync, statSync } from "fs";
+import { existsSync, readdirSync, readFileSync, statSync, type Stats } from "fs";
 import { join } from "path";
 import type { CodexArtifact } from "../../codex/bridge.js";
 import type { TransportContext, UsageSummaryData } from "../types.js";
@@ -8,6 +8,7 @@ const DEFAULT_MAX_LINES = 30;
 const DEFAULT_UPDATE_INTERVAL_MS = 1500;
 const MAX_FIELD_VALUE_CHARS = 1000;
 const MAX_FIELDS = 20;
+const DEFAULT_MAX_LIVE_CHARS = 1800;
 
 export class CodexMessageRenderer {
 	private ctx: TransportContext;
@@ -17,15 +18,20 @@ export class CodexMessageRenderer {
 	private sessionId: string | null = null;
 	private usage: Usage | null = null;
 	private maxLines: number;
+	private maxLiveChars: number;
 	private updateIntervalMs: number;
 	private lastUpdate = 0;
 	private pendingTimer: NodeJS.Timeout | null = null;
 	private flushPromise: Promise<void> = Promise.resolve();
 	private completed = false;
 
-	constructor(ctx: TransportContext, options?: { maxLines?: number; updateIntervalMs?: number; sessionId?: string }) {
+	constructor(
+		ctx: TransportContext,
+		options?: { maxLines?: number; updateIntervalMs?: number; sessionId?: string; maxLiveChars?: number },
+	) {
 		this.ctx = ctx;
 		this.maxLines = options?.maxLines ?? DEFAULT_MAX_LINES;
+		this.maxLiveChars = options?.maxLiveChars ?? DEFAULT_MAX_LIVE_CHARS;
 		this.updateIntervalMs = options?.updateIntervalMs ?? DEFAULT_UPDATE_INTERVAL_MS;
 		this.sessionId = options?.sessionId ?? null;
 	}
@@ -39,13 +45,14 @@ export class CodexMessageRenderer {
 	}
 
 	appendLog(line: string): void {
-		const trimmed = line.trim();
+		const trimmed = normalizeLogLine(line);
 		if (!trimmed || this.completed) return;
 		const entry = `${formatTimestamp()} > ${trimmed}`;
 		this.terminalBuffer.push(entry);
 		if (this.terminalBuffer.length > this.maxLines) {
 			this.terminalBuffer = this.terminalBuffer.slice(-this.maxLines);
 		}
+		this.trimToMaxChars();
 		this.scheduleFlush();
 	}
 
@@ -95,6 +102,23 @@ export class CodexMessageRenderer {
 	private renderTerminal(): string {
 		const body = this.terminalBuffer.join("\n");
 		return this.ctx.formatting.codeBlock(body || "Waiting for Codex output...");
+	}
+
+	private trimToMaxChars(): void {
+		const safeMax = Math.min(this.maxLiveChars, this.ctx.limits.responseMaxChars - 40);
+		let body = this.terminalBuffer.join("\n");
+		if (body.length <= safeMax) return;
+
+		while (this.terminalBuffer.length > 0 && body.length > safeMax) {
+			this.terminalBuffer.shift();
+			body = this.terminalBuffer.join("\n");
+		}
+		if (body.length > safeMax) {
+			const truncated = body.slice(body.length - safeMax);
+			const cutIndex = truncated.indexOf("\n");
+			body = cutIndex >= 0 ? truncated.slice(cutIndex + 1) : truncated;
+			this.terminalBuffer = body.split("\n");
+		}
 	}
 
 	private async emitReport(): Promise<void> {
@@ -255,7 +279,7 @@ function findSessionFile(root: string, sessionId: string): string | null {
 		}
 		for (const entry of entries) {
 			const full = join(current, entry);
-			let stats;
+			let stats: Stats;
 			try {
 				stats = statSync(full);
 			} catch {
@@ -271,9 +295,7 @@ function findSessionFile(root: string, sessionId: string): string | null {
 				if (content.includes(sessionId)) {
 					return full;
 				}
-			} catch {
-				continue;
-			}
+			} catch {}
 		}
 	}
 	return null;
@@ -316,4 +338,8 @@ function wrapCode(language: string, text: string): string {
 function truncate(text: string, maxChars: number): string {
 	if (text.length <= maxChars) return text;
 	return text.slice(0, maxChars - 3) + "...";
+}
+
+function normalizeLogLine(line: string): string {
+	return line.replace(/\s+/g, " ").trim();
 }
