@@ -40,8 +40,6 @@ export type {
 	AgentEndEvent,
 	AgentStartEvent,
 	BashToolResultEvent,
-	BranchEvent,
-	BranchEventResult,
 	CustomToolResultEvent,
 	EditToolResultEvent,
 	FindToolResultEvent,
@@ -54,6 +52,7 @@ export type {
 	LsToolResultEvent,
 	ReadToolResultEvent,
 	SessionEvent,
+	SessionEventResult,
 	ToolCallEvent,
 	ToolCallEventResult,
 	ToolResultEvent,
@@ -81,8 +80,44 @@ export {
 	logout,
 	type OAuthAuthInfo,
 	type OAuthPrompt,
-	type SupportedOAuthProvider,
+	type OAuthProvider,
 } from "./core/oauth/index.js";
+// SDK for programmatic usage
+export {
+	type BuildSystemPromptOptions,
+	buildSystemPrompt,
+	type CreateAgentSessionOptions,
+	type CreateAgentSessionResult,
+	// Configuration
+	configureOAuthStorage,
+	// Factory
+	createAgentSession,
+	createBashTool,
+	// Tool factories (for custom cwd)
+	createCodingTools,
+	createEditTool,
+	createFindTool,
+	createGrepTool,
+	createLsTool,
+	createReadOnlyTools,
+	createReadTool,
+	createWriteTool,
+	// Helpers
+	defaultGetApiKey,
+	discoverAvailableModels,
+	discoverContextFiles,
+	discoverCustomTools,
+	discoverHooks,
+	// Discovery
+	discoverModels,
+	discoverSkills,
+	discoverSlashCommands,
+	type FileSlashCommand,
+	findModel as findModelByProviderAndId,
+	loadSettings,
+	// Pre-built tools (use process.cwd())
+	readOnlyTools,
+} from "./core/sdk.js";
 export {
 	type CompactionEntry,
 	createSummaryMessage,
@@ -93,6 +128,7 @@ export {
 	parseSessionEntries,
 	type SessionEntry,
 	type SessionHeader,
+	type SessionInfo,
 	SessionManager,
 	type SessionMessageEntry,
 	SUMMARY_PREFIX,
@@ -104,6 +140,7 @@ export {
 	type RetrySettings,
 	type Settings,
 	SettingsManager,
+	type SkillsSettings,
 } from "./core/settings-manager.js";
 // Skills
 export {

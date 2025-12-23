@@ -1,9 +1,10 @@
 /**
- * Google Cloud Code Assist provider for Gemini CLI / Antigravity authentication.
+ * Google Gemini CLI / Antigravity provider.
+ * Shared implementation for both google-gemini-cli and google-antigravity providers.
  * Uses the Cloud Code Assist API endpoint to access Gemini and Claude models.
  */
 
-import type { Content, ThinkingConfig } from "@google/genai";
+import type { Content, ThinkingConfig, ThinkingLevel } from "@google/genai";
 import { calculateCost } from "../models.js";
 import type {
 	Api,
@@ -20,20 +21,46 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { convertMessages, convertTools, mapStopReasonString, mapToolChoice } from "./google-shared.js";
 
-export interface GoogleCloudCodeAssistOptions extends StreamOptions {
+export interface GoogleGeminiCliOptions extends StreamOptions {
 	toolChoice?: "auto" | "none" | "any";
+	/**
+	 * Thinking/reasoning configuration.
+	 * - Gemini 2.x models: use `budgetTokens` to set the thinking budget
+	 * - Gemini 3 models (gemini-3-pro-*, gemini-3-flash-*): use `level` instead
+	 *
+	 * When using `streamSimple`, this is handled automatically based on the model.
+	 */
 	thinking?: {
 		enabled: boolean;
+		/** Thinking budget in tokens. Use for Gemini 2.x models. */
 		budgetTokens?: number;
+		/** Thinking level. Use for Gemini 3 models (LOW/HIGH for Pro, MINIMAL/LOW/MEDIUM/HIGH for Flash). */
+		level?: ThinkingLevel;
 	};
 	projectId?: string;
 }
 
-const ENDPOINT = "https://cloudcode-pa.googleapis.com";
-const HEADERS = {
-	"User-Agent": "google-api-nodejs-client/9.15.1",
+const DEFAULT_ENDPOINT = "https://cloudcode-pa.googleapis.com";
+// Headers for Gemini CLI (prod endpoint)
+const GEMINI_CLI_HEADERS = {
+	"User-Agent": "google-cloud-sdk vscode_cloudshelleditor/0.1",
 	"X-Goog-Api-Client": "gl-node/22.17.0",
-	"Client-Metadata": "ideType=IDE_UNSPECIFIED,platform=PLATFORM_UNSPECIFIED,pluginType=GEMINI",
+	"Client-Metadata": JSON.stringify({
+		ideType: "IDE_UNSPECIFIED",
+		platform: "PLATFORM_UNSPECIFIED",
+		pluginType: "GEMINI",
+	}),
+};
+
+// Headers for Antigravity (sandbox endpoint) - requires specific User-Agent
+const ANTIGRAVITY_HEADERS = {
+	"User-Agent": "antigravity/1.11.5 darwin/arm64",
+	"X-Goog-Api-Client": "google-cloud-sdk vscode_cloudshelleditor/0.1",
+	"Client-Metadata": JSON.stringify({
+		ideType: "IDE_UNSPECIFIED",
+		platform: "PLATFORM_UNSPECIFIED",
+		pluginType: "GEMINI",
+	}),
 };
 
 // Counter for generating unique tool call IDs
@@ -92,10 +119,10 @@ interface CloudCodeAssistResponseChunk {
 	traceId?: string;
 }
 
-export const streamGoogleCloudCodeAssist: StreamFunction<"google-cloud-code-assist"> = (
-	model: Model<"google-cloud-code-assist">,
+export const streamGoogleGeminiCli: StreamFunction<"google-gemini-cli"> = (
+	model: Model<"google-gemini-cli">,
 	context: Context,
-	options?: GoogleCloudCodeAssistOptions,
+	options?: GoogleGeminiCliOptions,
 ): AssistantMessageEventStream => {
 	const stream = new AssistantMessageEventStream();
 
@@ -103,7 +130,7 @@ export const streamGoogleCloudCodeAssist: StreamFunction<"google-cloud-code-assi
 		const output: AssistantMessage = {
 			role: "assistant",
 			content: [],
-			api: "google-cloud-code-assist" as Api,
+			api: "google-gemini-cli" as Api,
 			provider: model.provider,
 			model: model.id,
 			usage: {
@@ -141,7 +168,12 @@ export const streamGoogleCloudCodeAssist: StreamFunction<"google-cloud-code-assi
 			}
 
 			const requestBody = buildRequest(model, context, projectId, options);
-			const url = `${ENDPOINT}/v1internal:streamGenerateContent?alt=sse`;
+			const endpoint = model.baseUrl || DEFAULT_ENDPOINT;
+			const url = `${endpoint}/v1internal:streamGenerateContent?alt=sse`;
+
+			// Use Antigravity headers for sandbox endpoint, otherwise Gemini CLI headers
+			const isAntigravity = endpoint.includes("sandbox.googleapis.com");
+			const headers = isAntigravity ? ANTIGRAVITY_HEADERS : GEMINI_CLI_HEADERS;
 
 			const response = await fetch(url, {
 				method: "POST",
@@ -149,7 +181,7 @@ export const streamGoogleCloudCodeAssist: StreamFunction<"google-cloud-code-assi
 					Authorization: `Bearer ${accessToken}`,
 					"Content-Type": "application/json",
 					Accept: "text/event-stream",
-					...HEADERS,
+					...headers,
 				},
 				body: JSON.stringify(requestBody),
 				signal: options?.signal,
@@ -313,12 +345,15 @@ export const streamGoogleCloudCodeAssist: StreamFunction<"google-cloud-code-assi
 					}
 
 					if (responseData.usageMetadata) {
+						// promptTokenCount includes cachedContentTokenCount, so subtract to get fresh input
+						const promptTokens = responseData.usageMetadata.promptTokenCount || 0;
+						const cacheReadTokens = responseData.usageMetadata.cachedContentTokenCount || 0;
 						output.usage = {
-							input: responseData.usageMetadata.promptTokenCount || 0,
+							input: promptTokens - cacheReadTokens,
 							output:
 								(responseData.usageMetadata.candidatesTokenCount || 0) +
 								(responseData.usageMetadata.thoughtsTokenCount || 0),
-							cacheRead: responseData.usageMetadata.cachedContentTokenCount || 0,
+							cacheRead: cacheReadTokens,
 							cacheWrite: 0,
 							totalTokens: responseData.usageMetadata.totalTokenCount || 0,
 							cost: {
@@ -379,10 +414,10 @@ export const streamGoogleCloudCodeAssist: StreamFunction<"google-cloud-code-assi
 };
 
 function buildRequest(
-	model: Model<"google-cloud-code-assist">,
+	model: Model<"google-gemini-cli">,
 	context: Context,
 	projectId: string,
-	options: GoogleCloudCodeAssistOptions = {},
+	options: GoogleGeminiCliOptions = {},
 ): CloudCodeAssistRequest {
 	const contents = convertMessages(model, context);
 
@@ -399,7 +434,10 @@ function buildRequest(
 		generationConfig.thinkingConfig = {
 			includeThoughts: true,
 		};
-		if (options.thinking.budgetTokens !== undefined) {
+		// Gemini 3 models use thinkingLevel, older models use thinkingBudget
+		if (options.thinking.level !== undefined) {
+			generationConfig.thinkingConfig.thinkingLevel = options.thinking.level;
+		} else if (options.thinking.budgetTokens !== undefined) {
 			generationConfig.thinkingConfig.thinkingBudget = options.thinking.budgetTokens;
 		}
 	}

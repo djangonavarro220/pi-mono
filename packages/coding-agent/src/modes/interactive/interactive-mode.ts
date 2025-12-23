@@ -4,6 +4,7 @@
  */
 
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentState, AppMessage, Attachment } from "@mariozechner/pi-agent-core";
 import type { AssistantMessage, Message } from "@mariozechner/pi-ai";
@@ -23,15 +24,20 @@ import {
 	TUI,
 	visibleWidth,
 } from "@mariozechner/pi-tui";
-import { exec } from "child_process";
+import { exec, spawnSync } from "child_process";
 import { APP_NAME, getDebugLogPath, getOAuthPath } from "../../config.js";
 import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.js";
 import type { LoadedCustomTool, SessionEvent as ToolSessionEvent } from "../../core/custom-tools/index.js";
 import type { HookUIContext } from "../../core/hooks/index.js";
 import { isBashExecutionMessage } from "../../core/messages.js";
 import { invalidateOAuthCache } from "../../core/model-config.js";
-import { listOAuthProviders, login, logout, type SupportedOAuthProvider } from "../../core/oauth/index.js";
-import { getLatestCompactionEntry, SUMMARY_PREFIX, SUMMARY_SUFFIX } from "../../core/session-manager.js";
+import { listOAuthProviders, login, logout, type OAuthProvider } from "../../core/oauth/index.js";
+import {
+	getLatestCompactionEntry,
+	SessionManager,
+	SUMMARY_PREFIX,
+	SUMMARY_SUFFIX,
+} from "../../core/session-manager.js";
 import { loadSkills } from "../../core/skills.js";
 import { loadProjectContextFiles } from "../../core/system-prompt.js";
 import type { TruncationResult } from "../../core/tools/truncate.js";
@@ -212,6 +218,9 @@ export class InteractiveMode {
 			theme.fg("dim", "ctrl+d") +
 			theme.fg("muted", " to exit (empty)") +
 			"\n" +
+			theme.fg("dim", "ctrl+z") +
+			theme.fg("muted", " to suspend") +
+			"\n" +
 			theme.fg("dim", "ctrl+k") +
 			theme.fg("muted", " to delete line") +
 			"\n" +
@@ -227,6 +236,9 @@ export class InteractiveMode {
 			theme.fg("dim", "ctrl+t") +
 			theme.fg("muted", " to toggle thinking") +
 			"\n" +
+			theme.fg("dim", "ctrl+g") +
+			theme.fg("muted", " for external editor") +
+			"\n" +
 			theme.fg("dim", "/") +
 			theme.fg("muted", " for commands") +
 			"\n" +
@@ -235,7 +247,7 @@ export class InteractiveMode {
 			"\n" +
 			theme.fg("dim", "drop files") +
 			theme.fg("muted", " to attach");
-		const header = new Text(logo + "\n" + instructions, 1, 0);
+		const header = new Text(`${logo}\n${instructions}`, 1, 0);
 
 		// Setup UI layout
 		this.ui.addChild(new Spacer(1));
@@ -310,18 +322,23 @@ export class InteractiveMode {
 		}
 
 		// Show loaded skills
-		const { skills, warnings: skillWarnings } = loadSkills();
-		if (skills.length > 0) {
-			const skillList = skills.map((s) => theme.fg("dim", `  ${s.filePath}`)).join("\n");
-			this.chatContainer.addChild(new Text(theme.fg("muted", "Loaded skills:\n") + skillList, 0, 0));
-			this.chatContainer.addChild(new Spacer(1));
-		}
+		const skillsSettings = this.session.skillsSettings;
+		if (skillsSettings?.enabled !== false) {
+			const { skills, warnings: skillWarnings } = loadSkills(skillsSettings ?? {});
+			if (skills.length > 0) {
+				const skillList = skills.map((s) => theme.fg("dim", `  ${s.filePath}`)).join("\n");
+				this.chatContainer.addChild(new Text(theme.fg("muted", "Loaded skills:\n") + skillList, 0, 0));
+				this.chatContainer.addChild(new Spacer(1));
+			}
 
-		// Show skill warnings if any
-		if (skillWarnings.length > 0) {
-			const warningList = skillWarnings.map((w) => theme.fg("warning", `  ${w.skillPath}: ${w.message}`)).join("\n");
-			this.chatContainer.addChild(new Text(theme.fg("warning", "Skill warnings:\n") + warningList, 0, 0));
-			this.chatContainer.addChild(new Spacer(1));
+			// Show skill warnings if any
+			if (skillWarnings.length > 0) {
+				const warningList = skillWarnings
+					.map((w) => theme.fg("warning", `  ${w.skillPath}: ${w.message}`))
+					.join("\n");
+				this.chatContainer.addChild(new Text(theme.fg("warning", "Skill warnings:\n") + warningList, 0, 0));
+				this.chatContainer.addChild(new Spacer(1));
+			}
 		}
 
 		// Show loaded custom tools
@@ -575,10 +592,12 @@ export class InteractiveMode {
 
 		this.editor.onCtrlC = () => this.handleCtrlC();
 		this.editor.onCtrlD = () => this.handleCtrlD();
+		this.editor.onCtrlZ = () => this.handleCtrlZ();
 		this.editor.onShiftTab = () => this.cycleThinkingLevel();
 		this.editor.onCtrlP = () => this.cycleModel();
 		this.editor.onCtrlO = () => this.toggleToolOutputExpansion();
 		this.editor.onCtrlT = () => this.toggleThinkingBlockVisibility();
+		this.editor.onCtrlG = () => this.openExternalEditor();
 
 		this.editor.onChange = (text: string) => {
 			const wasBashMode = this.isBashMode;
@@ -799,6 +818,7 @@ export class InteractiveMode {
 										showImages: this.settingsManager.getShowImages(),
 									},
 									this.customTools.get(content.name)?.tool,
+									this.ui,
 								);
 								this.chatContainer.addChild(component);
 								this.pendingTools.set(content.id, component);
@@ -846,6 +866,7 @@ export class InteractiveMode {
 							showImages: this.settingsManager.getShowImages(),
 						},
 						this.customTools.get(event.toolName)?.tool,
+						this.ui,
 					);
 					this.chatContainer.addChild(component);
 					this.pendingTools.set(event.toolCallId, component);
@@ -1085,6 +1106,7 @@ export class InteractiveMode {
 								showImages: this.settingsManager.getShowImages(),
 							},
 							this.customTools.get(content.name)?.tool,
+							this.ui,
 						);
 						this.chatContainer.addChild(component);
 
@@ -1143,8 +1165,7 @@ export class InteractiveMode {
 	private handleCtrlC(): void {
 		const now = Date.now();
 		if (now - this.lastSigintTime < 500) {
-			this.stop();
-			process.exit(0);
+			void this.shutdown();
 		} else {
 			this.clearEditor();
 			this.lastSigintTime = now;
@@ -1153,8 +1174,43 @@ export class InteractiveMode {
 
 	private handleCtrlD(): void {
 		// Only called when editor is empty (enforced by CustomEditor)
+		void this.shutdown();
+	}
+
+	/**
+	 * Gracefully shutdown the agent.
+	 * Emits shutdown event to hooks, then exits.
+	 */
+	private async shutdown(): Promise<void> {
+		// Emit shutdown event to hooks
+		const hookRunner = this.session.hookRunner;
+		if (hookRunner?.hasHandlers("session")) {
+			const entries = this.sessionManager.loadEntries();
+			await hookRunner.emit({
+				type: "session",
+				entries,
+				sessionFile: this.session.sessionFile,
+				previousSessionFile: null,
+				reason: "shutdown",
+			});
+		}
+
 		this.stop();
 		process.exit(0);
+	}
+
+	private handleCtrlZ(): void {
+		// Set up handler to restore TUI when resumed
+		process.once("SIGCONT", () => {
+			this.ui.start();
+			this.ui.requestRender(true);
+		});
+
+		// Stop the TUI (restore terminal to normal mode)
+		this.ui.stop();
+
+		// Send SIGTSTP to process group (pid=0 means all processes in group)
+		process.kill(0, "SIGTSTP");
 	}
 
 	private updateEditorBorderColor(): void {
@@ -1225,6 +1281,52 @@ export class InteractiveMode {
 		this.showStatus(`Thinking blocks: ${this.hideThinkingBlock ? "hidden" : "visible"}`);
 	}
 
+	private openExternalEditor(): void {
+		// Determine editor (respect $VISUAL, then $EDITOR)
+		const editorCmd = process.env.VISUAL || process.env.EDITOR;
+		if (!editorCmd) {
+			this.showWarning("No editor configured. Set $VISUAL or $EDITOR environment variable.");
+			return;
+		}
+
+		const currentText = this.editor.getText();
+		const tmpFile = path.join(os.tmpdir(), `pi-editor-${Date.now()}.pi.md`);
+
+		try {
+			// Write current content to temp file
+			fs.writeFileSync(tmpFile, currentText, "utf-8");
+
+			// Stop TUI to release terminal
+			this.ui.stop();
+
+			// Split by space to support editor arguments (e.g., "code --wait")
+			const [editor, ...editorArgs] = editorCmd.split(" ");
+
+			// Spawn editor synchronously with inherited stdio for interactive editing
+			const result = spawnSync(editor, [...editorArgs, tmpFile], {
+				stdio: "inherit",
+			});
+
+			// On successful exit (status 0), replace editor content
+			if (result.status === 0) {
+				const newContent = fs.readFileSync(tmpFile, "utf-8").replace(/\n$/, "");
+				this.editor.setText(newContent);
+			}
+			// On non-zero exit, keep original text (no action needed)
+		} finally {
+			// Clean up temp file
+			try {
+				fs.unlinkSync(tmpFile);
+			} catch {
+				// Ignore cleanup errors
+			}
+
+			// Restart TUI
+			this.ui.start();
+			this.ui.requestRender();
+		}
+	}
+
 	// =========================================================================
 	// UI helpers
 	// =========================================================================
@@ -1269,7 +1371,7 @@ export class InteractiveMode {
 		if (queuedMessages.length > 0) {
 			this.pendingMessagesContainer.addChild(new Spacer(1));
 			for (const message of queuedMessages) {
-				const queuedText = theme.fg("dim", "Queued: " + message);
+				const queuedText = theme.fg("dim", `Queued: ${message}`);
 				this.pendingMessagesContainer.addChild(new TruncatedText(queuedText, 1, 0));
 			}
 		}
@@ -1382,6 +1484,7 @@ export class InteractiveMode {
 				this.ui,
 				this.session.model,
 				this.settingsManager,
+				this.session.scopedModels,
 				async (model) => {
 					try {
 						await this.session.setModel(model);
@@ -1416,8 +1519,8 @@ export class InteractiveMode {
 				userMessages.map((m) => ({ index: m.entryIndex, text: m.text })),
 				async (entryIndex) => {
 					const result = await this.session.branch(entryIndex);
-					if (result.skipped) {
-						// Hook requested to skip conversation restore
+					if (result.cancelled) {
+						// Hook cancelled the branch
 						done();
 						this.ui.requestRender();
 						return;
@@ -1441,8 +1544,9 @@ export class InteractiveMode {
 
 	private showSessionSelector(): void {
 		this.showSelector((done) => {
+			const sessions = SessionManager.list(this.sessionManager.getCwd());
 			const selector = new SessionSelectorComponent(
-				this.sessionManager,
+				sessions,
 				async (sessionPath) => {
 					done();
 					await this.handleResumeSession(sessionPath);
@@ -1452,8 +1556,7 @@ export class InteractiveMode {
 					this.ui.requestRender();
 				},
 				() => {
-					this.stop();
-					process.exit(0);
+					void this.shutdown();
 				},
 			);
 			return { component: selector, focus: selector.getSessionList() };
@@ -1503,7 +1606,7 @@ export class InteractiveMode {
 
 						try {
 							await login(
-								providerId as SupportedOAuthProvider,
+								providerId as OAuthProvider,
 								(info) => {
 									this.chatContainer.addChild(new Spacer(1));
 									this.chatContainer.addChild(new Text(theme.fg("accent", "Opening browser to:"), 1, 0));
@@ -1563,7 +1666,7 @@ export class InteractiveMode {
 						}
 					} else {
 						try {
-							await logout(providerId as SupportedOAuthProvider);
+							await logout(providerId as OAuthProvider);
 							invalidateOAuthCache();
 							this.chatContainer.addChild(new Spacer(1));
 							this.chatContainer.addChild(
@@ -1698,10 +1801,12 @@ export class InteractiveMode {
 | \`Escape\` | Cancel autocomplete / abort streaming |
 | \`Ctrl+C\` | Clear editor (first) / exit (second) |
 | \`Ctrl+D\` | Exit (when editor is empty) |
+| \`Ctrl+Z\` | Suspend to background |
 | \`Shift+Tab\` | Cycle thinking level |
 | \`Ctrl+P\` | Cycle models |
 | \`Ctrl+O\` | Toggle tool output expansion |
 | \`Ctrl+T\` | Toggle thinking block visibility |
+| \`Ctrl+G\` | Edit message in external editor |
 | \`/\` | Slash commands |
 | \`!\` | Run bash command |
 `;
@@ -1734,7 +1839,7 @@ export class InteractiveMode {
 
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(
-			new Text(theme.fg("accent", "✓ Context cleared") + "\n" + theme.fg("muted", "Started fresh session"), 1, 1),
+			new Text(`${theme.fg("accent", "✓ Context cleared")}\n${theme.fg("muted", "Started fresh session")}`, 1, 1),
 		);
 		this.ui.requestRender();
 	}
@@ -1766,7 +1871,7 @@ export class InteractiveMode {
 
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(
-			new Text(theme.fg("accent", "✓ Debug log written") + "\n" + theme.fg("muted", debugLogPath), 1, 1),
+			new Text(`${theme.fg("accent", "✓ Debug log written")}\n${theme.fg("muted", debugLogPath)}`, 1, 1),
 		);
 		this.ui.requestRender();
 	}

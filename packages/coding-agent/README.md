@@ -33,6 +33,9 @@ Works on Linux, macOS, and Windows (requires bash; see [Windows Setup](#windows-
 - [CLI Reference](#cli-reference)
 - [Tools](#tools)
 - [Programmatic Usage](#programmatic-usage)
+  - [SDK](#sdk)
+  - [RPC Mode](#rpc-mode)
+  - [HTML Export](#html-export)
 - [Philosophy](#philosophy)
 - [Development](#development)
 - [License](#license)
@@ -117,25 +120,30 @@ Set the environment variable for your provider:
 | OpenRouter | `OPENROUTER_API_KEY` |
 | ZAI | `ZAI_API_KEY` |
 
-**Anthropic OAuth (Claude Pro/Max):**
+**OAuth Providers:**
+
+Use `/login` to authenticate with subscription-based or free-tier providers:
+
+| Provider | Models | Cost |
+|----------|--------|------|
+| Anthropic (Claude Pro/Max) | Claude models via your subscription | Subscription |
+| GitHub Copilot | GPT-4o, Claude, Gemini via Copilot subscription | Subscription |
+| Google Gemini CLI | Gemini 2.0/2.5 models | Free (Google account) |
+| Google Antigravity | Gemini 3, Claude, GPT-OSS | Free (Google account) |
 
 ```bash
 pi
-/login  # Select "Anthropic (Claude Pro/Max)", authorize in browser
+/login  # Select provider, authorize in browser
 ```
 
-Tokens stored in `~/.pi/agent/oauth.json`. Use `/logout` to clear.
+**GitHub Copilot notes:**
+- Press Enter for github.com, or enter your GitHub Enterprise Server domain
+- If you get "model not supported" error, enable it in VS Code: Copilot Chat → model selector → select model → "Enable"
 
-**GitHub Copilot OAuth:**
-
-```bash
-pi
-/login  # Select "GitHub Copilot", authorize in browser
-```
-
-Press Enter to use github.com, or enter your GitHub Enterprise Server domain (e.g., `github.mycompany.com`).
-
-If you get "The requested model is not supported" error, enable the model in VS Code: Copilot Chat → model selector → select model → "Enable".
+**Google providers notes:**
+- Gemini CLI uses the production Cloud Code Assist endpoint (standard Gemini models)
+- Antigravity uses a sandbox endpoint with access to Gemini 3, Claude (sonnet/opus thinking), and GPT-OSS models
+- Both are free with any Google account, subject to rate limits
 
 Tokens stored in `~/.pi/agent/oauth.json`. Use `/logout` to clear.
 
@@ -221,10 +229,12 @@ The agent reads, writes, and edits files, and executes commands via bash.
 | Escape | Cancel autocomplete / abort streaming |
 | Ctrl+C | Clear editor (first) / exit (second) |
 | Ctrl+D | Exit (when editor is empty) |
+| Ctrl+Z | Suspend to background (use `fg` in shell to resume) |
 | Shift+Tab | Cycle thinking level |
 | Ctrl+P | Cycle models (scoped by `--models`) |
 | Ctrl+O | Toggle tool output expansion |
 | Ctrl+T | Toggle thinking block visibility |
+| Ctrl+G | Edit message in external editor (`$VISUAL` or `$EDITOR`) |
 
 ### Bash Mode
 
@@ -642,7 +652,14 @@ export default factory;
 
 ### Settings File
 
-`~/.pi/agent/settings.json` stores persistent preferences:
+Settings are loaded from two locations and merged:
+
+1. **Global:** `~/.pi/agent/settings.json` - user preferences
+2. **Project:** `<cwd>/.pi/settings.json` - project-specific overrides (version control friendly)
+
+Project settings override global settings. For nested objects, individual keys merge. Settings changed via TUI (model, thinking level, etc.) are saved to global preferences only.
+
+Global `~/.pi/agent/settings.json` stores persistent preferences:
 
 ```json
 {
@@ -710,7 +727,7 @@ pi [options] [@files...] [messages...]
 
 | Option | Description |
 |--------|-------------|
-| `--provider <name>` | Provider: `anthropic`, `openai`, `google`, `mistral`, `xai`, `groq`, `cerebras`, `openrouter`, `zai`, or custom |
+| `--provider <name>` | Provider: `anthropic`, `openai`, `google`, `mistral`, `xai`, `groq`, `cerebras`, `openrouter`, `zai`, `github-copilot`, `google-gemini-cli`, `google-antigravity`, or custom |
 | `--model <id>` | Model ID |
 | `--api-key <key>` | API key (overrides environment) |
 | `--system-prompt <text\|file>` | Custom system prompt (text or file path) |
@@ -726,6 +743,7 @@ pi [options] [@files...] [messages...]
 | `--thinking <level>` | Thinking level: `off`, `minimal`, `low`, `medium`, `high` |
 | `--hook <path>` | Load a hook file (can be used multiple times) |
 | `--no-skills` | Disable skills discovery and loading |
+| `--skills <patterns>` | Comma-separated glob patterns to filter skills (e.g., `git-*,docker`) |
 | `--export <file> [output]` | Export session to HTML |
 | `--help`, `-h` | Show help |
 | `--version`, `-v` | Show version |
@@ -810,9 +828,43 @@ For adding new tools, see [Custom Tools](#custom-tools) in the Configuration sec
 
 ## Programmatic Usage
 
+### SDK
+
+For embedding pi in Node.js/TypeScript applications, use the SDK:
+
+```typescript
+import { createAgentSession, SessionManager } from "@mariozechner/pi-coding-agent";
+
+const { session } = await createAgentSession({
+  sessionManager: SessionManager.inMemory(),
+});
+
+session.subscribe((event) => {
+  if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+    process.stdout.write(event.assistantMessageEvent.delta);
+  }
+});
+
+await session.prompt("What files are in the current directory?");
+```
+
+The SDK provides full control over:
+- Model selection and thinking level
+- System prompt (replace or modify)
+- Tools (built-in subsets, custom tools)
+- Hooks (inline or discovered)
+- Skills, context files, slash commands
+- Session persistence (`SessionManager`)
+- Settings (`SettingsManager`)
+- API key resolution and OAuth
+
+**Philosophy:** "Omit to discover, provide to override." Omit an option and pi discovers from standard locations. Provide an option and your value is used.
+
+> See [SDK Documentation](docs/sdk.md) for the full API reference. See [examples/sdk/](examples/sdk/) for working examples from minimal to full control.
+
 ### RPC Mode
 
-For embedding pi in other applications:
+For embedding pi from other languages or with process isolation:
 
 ```bash
 pi --mode rpc --no-session
@@ -824,9 +876,7 @@ Send JSON commands on stdin:
 {"type":"abort"}
 ```
 
-See [RPC documentation](docs/rpc.md) for full protocol.
-
-**Node.js/TypeScript:** Consider using `AgentSession` directly from `@mariozechner/pi-coding-agent` instead of subprocess. See [`src/core/agent-session.ts`](src/core/agent-session.ts) and [`src/modes/rpc/rpc-client.ts`](src/modes/rpc/rpc-client.ts).
+> See [RPC Documentation](docs/rpc.md) for the full protocol.
 
 ### HTML Export
 
@@ -851,7 +901,7 @@ Pi is opinionated about what it won't do. These are intentional design decisions
 
 **No plan mode.** Gather context in one session, write plans to file, start fresh for implementation.
 
-**No built-in to-dos.** They confuse models. Use a TODO.md file, or [build your own](examples/custom-tools/todo.ts) with [custom tools](#custom-tools).
+**No built-in to-dos.** They confuse models. Use a TODO.md file, or [build your own](examples/custom-tools/todo/) with [custom tools](#custom-tools).
 
 **No background bash.** Use tmux. Full observability, direct interaction.
 

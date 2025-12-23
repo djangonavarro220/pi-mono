@@ -1,11 +1,23 @@
-import { type Api, getApiKey, getModels, getProviders, type KnownProvider, type Model } from "@mariozechner/pi-ai";
+import {
+	type Api,
+	getApiKey,
+	getGitHubCopilotBaseUrl,
+	getModels,
+	getProviders,
+	type KnownProvider,
+	loadOAuthCredentials,
+	type Model,
+	normalizeDomain,
+	refreshGitHubCopilotToken,
+	removeOAuthCredentials,
+	saveOAuthCredentials,
+} from "@mariozechner/pi-ai";
 import { type Static, Type } from "@sinclair/typebox";
 import AjvModule from "ajv";
 import { existsSync, readFileSync } from "fs";
-import { getModelsPath } from "../config.js";
-import { getGitHubCopilotBaseUrl, normalizeDomain, refreshGitHubCopilotToken } from "./oauth/github-copilot.js";
-import { getOAuthToken, refreshToken, type SupportedOAuthProvider } from "./oauth/index.js";
-import { loadOAuthCredentials, removeOAuthCredentials, saveOAuthCredentials } from "./oauth/storage.js";
+import { join } from "path";
+import { getAgentDir } from "../config.js";
+import { getOAuthToken, type OAuthProvider, refreshToken } from "./oauth/index.js";
 
 // Handle both default and named exports
 const Ajv = (AjvModule as any).default || AjvModule;
@@ -65,8 +77,6 @@ const ModelsConfigSchema = Type.Object({
 });
 
 type ModelsConfig = Static<typeof ModelsConfigSchema>;
-type ProviderConfig = Static<typeof ProviderConfigSchema>;
-type ModelDefinition = Static<typeof ModelDefinitionSchema>;
 
 // Custom provider API key mappings (provider name -> apiKey config)
 const customProviderApiKeys: Map<string, string> = new Map();
@@ -88,8 +98,8 @@ export function resolveApiKey(keyConfig: string): string | undefined {
  * Load custom models from models.json in agent config dir
  * Returns { models, error } - either models array or error message
  */
-function loadCustomModels(): { models: Model<Api>[]; error: string | null } {
-	const configPath = getModelsPath();
+function loadCustomModels(agentDir: string = getAgentDir()): { models: Model<Api>[]; error: string | null } {
+	const configPath = join(agentDir, "models.json");
 	if (!existsSync(configPath)) {
 		return { models: [], error: null };
 	}
@@ -223,7 +233,7 @@ function parseModels(config: ModelsConfig): Model<Api>[] {
  * Get all models (built-in + custom), freshly loaded
  * Returns { models, error } - either models array or error message
  */
-export function loadAndMergeModels(): { models: Model<Api>[]; error: string | null } {
+export function loadAndMergeModels(agentDir: string = getAgentDir()): { models: Model<Api>[]; error: string | null } {
 	const builtInModels: Model<Api>[] = [];
 	const providers = getProviders();
 
@@ -234,7 +244,7 @@ export function loadAndMergeModels(): { models: Model<Api>[]; error: string | nu
 	}
 
 	// Load custom models
-	const { models: customModels, error } = loadCustomModels();
+	const { models: customModels, error } = loadCustomModels(agentDir);
 
 	if (error) {
 		return { models: [], error };
@@ -258,7 +268,8 @@ export function loadAndMergeModels(): { models: Model<Api>[]; error: string | nu
 
 /**
  * Get API key for a model (checks custom providers first, then built-in)
- * Now async to support OAuth token refresh
+ * Now async to support OAuth token refresh.
+ * Note: OAuth storage location is configured globally via setOAuthStorage.
  */
 export async function getApiKeyForModel(model: Model<Api>): Promise<string | undefined> {
 	// For custom providers, check their apiKey config
@@ -312,9 +323,10 @@ export async function getApiKeyForModel(model: Model<Api>): Promise<string | und
 		return githubToken;
 	}
 
-	// For Google Cloud Code Assist, check OAuth and encode projectId with token
-	if (model.provider === "google-cloud-code-assist") {
-		const credentials = loadOAuthCredentials("google-cloud-code-assist");
+	// For Google Gemini CLI and Antigravity, check OAuth and encode projectId with token
+	if (model.provider === "google-gemini-cli" || model.provider === "google-antigravity") {
+		const oauthProvider = model.provider as "google-gemini-cli" | "google-antigravity";
+		const credentials = loadOAuthCredentials(oauthProvider);
 		if (!credentials) {
 			return undefined;
 		}
@@ -322,13 +334,13 @@ export async function getApiKeyForModel(model: Model<Api>): Promise<string | und
 		// Check if token is expired
 		if (Date.now() >= credentials.expires) {
 			try {
-				await refreshToken("google-cloud-code-assist");
-				const refreshedCreds = loadOAuthCredentials("google-cloud-code-assist");
+				await refreshToken(oauthProvider);
+				const refreshedCreds = loadOAuthCredentials(oauthProvider);
 				if (refreshedCreds?.projectId) {
 					return JSON.stringify({ token: refreshedCreds.access, projectId: refreshedCreds.projectId });
 				}
 			} catch {
-				removeOAuthCredentials("google-cloud-code-assist");
+				removeOAuthCredentials(oauthProvider);
 				return undefined;
 			}
 		}
@@ -347,26 +359,17 @@ export async function getApiKeyForModel(model: Model<Api>): Promise<string | und
  * Get only models that have valid API keys available
  * Returns { models, error } - either models array or error message
  */
-export async function getAvailableModels(): Promise<{ models: Model<Api>[]; error: string | null }> {
-	const { models: allModels, error } = loadAndMergeModels();
+export async function getAvailableModels(
+	agentDir: string = getAgentDir(),
+): Promise<{ models: Model<Api>[]; error: string | null }> {
+	const { models: allModels, error } = loadAndMergeModels(agentDir);
 
 	if (error) {
 		return { models: [], error };
 	}
 
 	const availableModels: Model<Api>[] = [];
-	const copilotCreds = loadOAuthCredentials("github-copilot");
-	const hasCopilotEnv = !!(process.env.COPILOT_GITHUB_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
-	const hasCopilot = !!copilotCreds || hasCopilotEnv;
-
 	for (const model of allModels) {
-		if (model.provider === "github-copilot") {
-			if (hasCopilot) {
-				availableModels.push(model);
-			}
-			continue;
-		}
-
 		const apiKey = await getApiKeyForModel(model);
 		if (apiKey) {
 			availableModels.push(model);
@@ -380,8 +383,12 @@ export async function getAvailableModels(): Promise<{ models: Model<Api>[]; erro
  * Find a specific model by provider and ID
  * Returns { model, error } - either model or error message
  */
-export function findModel(provider: string, modelId: string): { model: Model<Api> | null; error: string | null } {
-	const { models: allModels, error } = loadAndMergeModels();
+export function findModel(
+	provider: string,
+	modelId: string,
+	agentDir: string = getAgentDir(),
+): { model: Model<Api> | null; error: string | null } {
+	const { models: allModels, error } = loadAndMergeModels(agentDir);
 
 	if (error) {
 		return { model: null, error };
@@ -395,10 +402,11 @@ export function findModel(provider: string, modelId: string): { model: Model<Api
  * Mapping from model provider to OAuth provider ID.
  * Only providers that support OAuth are listed here.
  */
-const providerToOAuthProvider: Record<string, SupportedOAuthProvider> = {
+const providerToOAuthProvider: Record<string, OAuthProvider> = {
 	anthropic: "anthropic",
 	"github-copilot": "github-copilot",
-	"google-cloud-code-assist": "google-cloud-code-assist",
+	"google-gemini-cli": "google-gemini-cli",
+	"google-antigravity": "google-antigravity",
 };
 
 // Cache for OAuth status per provider (avoids file reads on every render)

@@ -5,12 +5,21 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getModel } from "../src/models.js";
-import { complete, stream } from "../src/stream.js";
+import { complete, resolveApiKey, stream } from "../src/stream.js";
 import type { Api, Context, ImageContent, Model, OptionsForApi, Tool, ToolResultMessage } from "../src/types.js";
 import { StringEnum } from "../src/utils/typebox-helpers.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+
+// Resolve OAuth tokens at module level (async, runs before tests)
+const oauthTokens = await Promise.all([
+	resolveApiKey("anthropic"),
+	resolveApiKey("github-copilot"),
+	resolveApiKey("google-gemini-cli"),
+	resolveApiKey("google-antigravity"),
+]);
+const [anthropicOAuthToken, githubCopilotToken, geminiCliToken, antigravityToken] = oauthTokens;
 
 // Calculator tool definition (same as examples)
 // Note: Using StringEnum helper because Google's API doesn't support anyOf/const patterns
@@ -314,7 +323,7 @@ async function multiTurn<TApi extends Api>(model: Model<TApi>, options?: Options
 		context.messages.push(...results);
 
 		// If we got a stop response with text content, we're likely done
-		expect(response.stopReason).not.toBe("error");
+		expect(response.stopReason, `Error: ${response.errorMessage}`).not.toBe("error");
 		if (response.stopReason === "stop") {
 			break;
 		}
@@ -333,27 +342,27 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.GEMINI_API_KEY)("Gemini Provider (gemini-2.5-flash)", () => {
 		const llm = getModel("google", "gemini-2.5-flash");
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm);
 		});
 
-		it("should handle ", async () => {
+		it("should handle ", { retry: 3 }, async () => {
 			await handleThinking(llm, { thinking: { enabled: true, budgetTokens: 1024 } });
 		});
 
-		it("should handle multi-turn with thinking and tools", async () => {
+		it("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
 			await multiTurn(llm, { thinking: { enabled: true, budgetTokens: 2048 } });
 		});
 
-		it("should handle image input", async () => {
+		it("should handle image input", { retry: 3 }, async () => {
 			await handleImage(llm);
 		});
 	});
@@ -361,19 +370,19 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.OPENAI_API_KEY)("OpenAI Completions Provider (gpt-4o-mini)", () => {
 		const llm: Model<"openai-completions"> = { ...getModel("openai", "gpt-4o-mini"), api: "openai-completions" };
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm);
 		});
 
-		it("should handle image input", async () => {
+		it("should handle image input", { retry: 3 }, async () => {
 			await handleImage(llm);
 		});
 	});
@@ -381,15 +390,15 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.OPENAI_API_KEY)("OpenAI Responses Provider (gpt-5-mini)", () => {
 		const llm = getModel("openai", "gpt-5-mini");
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm);
 		});
 
@@ -397,11 +406,11 @@ describe("Generate E2E Tests", () => {
 			await handleThinking(llm, { reasoningEffort: "high" });
 		});
 
-		it("should handle multi-turn with thinking and tools", async () => {
+		it("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
 			await multiTurn(llm, { reasoningEffort: "high" });
 		});
 
-		it("should handle image input", async () => {
+		it("should handle image input", { retry: 3 }, async () => {
 			await handleImage(llm);
 		});
 	});
@@ -409,47 +418,19 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.ANTHROPIC_API_KEY)("Anthropic Provider (claude-3-5-haiku-20241022)", () => {
 		const model = getModel("anthropic", "claude-3-5-haiku-20241022");
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(model, { thinkingEnabled: true });
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(model);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(model);
 		});
 
-		it("should handle image input", async () => {
-			await handleImage(model);
-		});
-	});
-
-	describe.skipIf(!process.env.ANTHROPIC_OAUTH_TOKEN)("Anthropic Provider (claude-sonnet-4-20250514)", () => {
-		const model = getModel("anthropic", "claude-sonnet-4-20250514");
-
-		it("should complete basic text generation", async () => {
-			await basicTextGeneration(model, { thinkingEnabled: true });
-		});
-
-		it("should handle tool calling", async () => {
-			await handleToolCall(model);
-		});
-
-		it("should handle streaming", async () => {
-			await handleStreaming(model);
-		});
-
-		it("should handle thinking", async () => {
-			await handleThinking(model, { thinkingEnabled: true });
-		});
-
-		it("should handle multi-turn with thinking and tools", async () => {
-			await multiTurn(model, { thinkingEnabled: true });
-		});
-
-		it("should handle image input", async () => {
+		it("should handle image input", { retry: 3 }, async () => {
 			await handleImage(model);
 		});
 	});
@@ -457,19 +438,19 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.OPENAI_API_KEY)("OpenAI Responses Provider (gpt-5-mini)", () => {
 		const model = getModel("openai", "gpt-5-mini");
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(model);
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(model);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(model);
 		});
 
-		it("should handle image input", async () => {
+		it("should handle image input", { retry: 3 }, async () => {
 			await handleImage(model);
 		});
 	});
@@ -477,23 +458,23 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.XAI_API_KEY)("xAI Provider (grok-code-fast-1 via OpenAI Completions)", () => {
 		const llm = getModel("xai", "grok-code-fast-1");
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm);
 		});
 
-		it("should handle thinking mode", async () => {
+		it("should handle thinking mode", { retry: 3 }, async () => {
 			await handleThinking(llm, { reasoningEffort: "medium" });
 		});
 
-		it("should handle multi-turn with thinking and tools", async () => {
+		it("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
 			await multiTurn(llm, { reasoningEffort: "medium" });
 		});
 	});
@@ -501,23 +482,23 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.GROQ_API_KEY)("Groq Provider (gpt-oss-20b via OpenAI Completions)", () => {
 		const llm = getModel("groq", "openai/gpt-oss-20b");
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm);
 		});
 
-		it("should handle thinking mode", async () => {
+		it("should handle thinking mode", { retry: 3 }, async () => {
 			await handleThinking(llm, { reasoningEffort: "medium" });
 		});
 
-		it("should handle multi-turn with thinking and tools", async () => {
+		it("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
 			await multiTurn(llm, { reasoningEffort: "medium" });
 		});
 	});
@@ -525,23 +506,23 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.CEREBRAS_API_KEY)("Cerebras Provider (gpt-oss-120b via OpenAI Completions)", () => {
 		const llm = getModel("cerebras", "gpt-oss-120b");
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm);
 		});
 
-		it("should handle thinking mode", async () => {
+		it("should handle thinking mode", { retry: 3 }, async () => {
 			await handleThinking(llm, { reasoningEffort: "medium" });
 		});
 
-		it("should handle multi-turn with thinking and tools", async () => {
+		it("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
 			await multiTurn(llm, { reasoningEffort: "medium" });
 		});
 	});
@@ -549,19 +530,19 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.OPENROUTER_API_KEY)("OpenRouter Provider (glm-4.5v via OpenAI Completions)", () => {
 		const llm = getModel("openrouter", "z-ai/glm-4.5v");
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm);
 		});
 
-		it("should handle thinking mode", async () => {
+		it("should handle thinking mode", { retry: 3 }, async () => {
 			await handleThinking(llm, { reasoningEffort: "medium" });
 		});
 
@@ -569,7 +550,7 @@ describe("Generate E2E Tests", () => {
 			await multiTurn(llm, { reasoningEffort: "medium" });
 		});
 
-		it("should handle image input", async () => {
+		it("should handle image input", { retry: 3 }, async () => {
 			await handleImage(llm);
 		});
 	});
@@ -577,24 +558,24 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.ZAI_API_KEY)("zAI Provider (glm-4.5-air via Anthropic Messages)", () => {
 		const llm = getModel("zai", "glm-4.5-air");
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm);
 		});
 
-		it("should handle thinking", async () => {
+		it("should handle thinking", { retry: 3 }, async () => {
 			// Prompt doesn't trigger thinking
 			// await handleThinking(llm, { thinkingEnabled: true, thinkingBudgetTokens: 2048 });
 		});
 
-		it("should handle multi-turn with thinking and tools", async () => {
+		it("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
 			await multiTurn(llm, { thinkingEnabled: true, thinkingBudgetTokens: 2048 });
 		});
 	});
@@ -602,28 +583,28 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.ZAI_API_KEY)("zAI Provider (glm-4.5v via Anthropic Messages)", () => {
 		const llm = getModel("zai", "glm-4.5v");
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm);
 		});
 
-		it("should handle thinking", async () => {
+		it("should handle thinking", { retry: 3 }, async () => {
 			// Prompt doesn't trigger thinking
 			// await handleThinking(llm, { thinkingEnabled: true, thinkingBudgetTokens: 2048 });
 		});
 
-		it("should handle multi-turn with thinking and tools", async () => {
+		it("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
 			await multiTurn(llm, { thinkingEnabled: true, thinkingBudgetTokens: 2048 });
 		});
 
-		it("should handle image input", async () => {
+		it("should handle image input", { retry: 3 }, async () => {
 			// Can't see image for some reason?
 			// await handleImage(llm);
 		});
@@ -634,25 +615,25 @@ describe("Generate E2E Tests", () => {
 		() => {
 			const llm = getModel("mistral", "devstral-medium-latest");
 
-			it("should complete basic text generation", async () => {
+			it("should complete basic text generation", { retry: 3 }, async () => {
 				await basicTextGeneration(llm);
 			});
 
-			it("should handle tool calling", async () => {
+			it("should handle tool calling", { retry: 3 }, async () => {
 				await handleToolCall(llm);
 			});
 
-			it("should handle streaming", async () => {
+			it("should handle streaming", { retry: 3 }, async () => {
 				await handleStreaming(llm);
 			});
 
-			it("should handle thinking mode", async () => {
+			it("should handle thinking mode", { retry: 3 }, async () => {
 				// FIXME Skip for now, getting a 422 stauts code, need to test with official SDK
 				// const llm = getModel("mistral", "magistral-medium-latest");
 				// await handleThinking(llm, { reasoningEffort: "medium" });
 			});
 
-			it("should handle multi-turn with thinking and tools", async () => {
+			it("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
 				await multiTurn(llm, { reasoningEffort: "medium" });
 			});
 		},
@@ -661,46 +642,206 @@ describe("Generate E2E Tests", () => {
 	describe.skipIf(!process.env.MISTRAL_API_KEY)("Mistral Provider (pixtral-12b with image support)", () => {
 		const llm = getModel("mistral", "pixtral-12b");
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm);
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm);
 		});
 
-		it("should handle image input", async () => {
+		it("should handle image input", { retry: 3 }, async () => {
 			await handleImage(llm);
 		});
 	});
 
-	// Read GitHub Copilot token from ~/.pi/agent/oauth.json if available
-	let githubCopilotToken: string | undefined;
-	try {
-		const oauthPath = join(process.env.HOME || "", ".pi/agent/oauth.json");
-		const oauthData = JSON.parse(readFileSync(oauthPath, "utf-8"));
-		githubCopilotToken = oauthData["github-copilot"]?.access;
-	} catch {
-		// oauth.json doesn't exist or is invalid
-	}
+	// =========================================================================
+	// OAuth-based providers (credentials from ~/.pi/agent/oauth.json)
+	// Tokens are resolved at module level (see oauthTokens above)
+	// =========================================================================
 
-	describe.skipIf(!githubCopilotToken)("GitHub Copilot Provider (gpt-4o via OpenAI Completions)", () => {
+	describe("Anthropic OAuth Provider (claude-sonnet-4-20250514)", () => {
+		const model = getModel("anthropic", "claude-sonnet-4-20250514");
+
+		it.skipIf(!anthropicOAuthToken)("should complete basic text generation", { retry: 3 }, async () => {
+			await basicTextGeneration(model, { apiKey: anthropicOAuthToken });
+		});
+
+		it.skipIf(!anthropicOAuthToken)("should handle tool calling", { retry: 3 }, async () => {
+			await handleToolCall(model, { apiKey: anthropicOAuthToken });
+		});
+
+		it.skipIf(!anthropicOAuthToken)("should handle streaming", { retry: 3 }, async () => {
+			await handleStreaming(model, { apiKey: anthropicOAuthToken });
+		});
+
+		it.skipIf(!anthropicOAuthToken)("should handle thinking", { retry: 3 }, async () => {
+			await handleThinking(model, { apiKey: anthropicOAuthToken, thinkingEnabled: true });
+		});
+
+		it.skipIf(!anthropicOAuthToken)("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
+			await multiTurn(model, { apiKey: anthropicOAuthToken, thinkingEnabled: true });
+		});
+
+		it.skipIf(!anthropicOAuthToken)("should handle image input", { retry: 3 }, async () => {
+			await handleImage(model, { apiKey: anthropicOAuthToken });
+		});
+	});
+
+	describe("GitHub Copilot Provider (gpt-4o via OpenAI Completions)", () => {
 		const llm = getModel("github-copilot", "gpt-4o");
 
-		it("should complete basic text generation", async () => {
+		it.skipIf(!githubCopilotToken)("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm, { apiKey: githubCopilotToken });
 		});
 
-		it("should handle tool calling", async () => {
+		it.skipIf(!githubCopilotToken)("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm, { apiKey: githubCopilotToken });
 		});
 
-		it("should handle streaming", async () => {
+		it.skipIf(!githubCopilotToken)("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm, { apiKey: githubCopilotToken });
+		});
+
+		it.skipIf(!githubCopilotToken)("should handle thinking", { retry: 2 }, async () => {
+			const thinkingModel = getModel("github-copilot", "gpt-5-mini");
+			await handleThinking(thinkingModel, { apiKey: githubCopilotToken, reasoningEffort: "high" });
+		});
+
+		it.skipIf(!githubCopilotToken)("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
+			const thinkingModel = getModel("github-copilot", "gpt-5-mini");
+			await multiTurn(thinkingModel, { apiKey: githubCopilotToken, reasoningEffort: "high" });
+		});
+
+		it.skipIf(!githubCopilotToken)("should handle image input", { retry: 3 }, async () => {
+			await handleImage(llm, { apiKey: githubCopilotToken });
+		});
+	});
+
+	describe("Google Gemini CLI Provider (gemini-2.5-flash)", () => {
+		const llm = getModel("google-gemini-cli", "gemini-2.5-flash");
+
+		it.skipIf(!geminiCliToken)("should complete basic text generation", { retry: 3 }, async () => {
+			await basicTextGeneration(llm, { apiKey: geminiCliToken });
+		});
+
+		it.skipIf(!geminiCliToken)("should handle tool calling", { retry: 3 }, async () => {
+			await handleToolCall(llm, { apiKey: geminiCliToken });
+		});
+
+		it.skipIf(!geminiCliToken)("should handle streaming", { retry: 3 }, async () => {
+			await handleStreaming(llm, { apiKey: geminiCliToken });
+		});
+
+		it.skipIf(!geminiCliToken)("should handle thinking", { retry: 3 }, async () => {
+			await handleThinking(llm, { apiKey: geminiCliToken, thinking: { enabled: true, budgetTokens: 1024 } });
+		});
+
+		it.skipIf(!geminiCliToken)("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
+			await multiTurn(llm, { apiKey: geminiCliToken, thinking: { enabled: true, budgetTokens: 2048 } });
+		});
+
+		it.skipIf(!geminiCliToken)("should handle image input", { retry: 3 }, async () => {
+			await handleImage(llm, { apiKey: geminiCliToken });
+		});
+	});
+
+	describe("Google Gemini CLI Provider (gemini-3-flash-preview with thinkingLevel)", () => {
+		const llm = getModel("google-gemini-cli", "gemini-3-flash-preview");
+
+		it.skipIf(!geminiCliToken)("should handle thinking with thinkingLevel", { retry: 3 }, async () => {
+			const { ThinkingLevel } = await import("@google/genai");
+			await handleThinking(llm, { apiKey: geminiCliToken, thinking: { enabled: true, level: ThinkingLevel.LOW } });
+		});
+
+		it.skipIf(!geminiCliToken)("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
+			const { ThinkingLevel } = await import("@google/genai");
+			await multiTurn(llm, { apiKey: geminiCliToken, thinking: { enabled: true, level: ThinkingLevel.MEDIUM } });
+		});
+	});
+
+	describe("Google Antigravity Provider (gemini-3-flash)", () => {
+		const llm = getModel("google-antigravity", "gemini-3-flash");
+
+		it.skipIf(!antigravityToken)("should complete basic text generation", { retry: 3 }, async () => {
+			await basicTextGeneration(llm, { apiKey: antigravityToken });
+		});
+
+		it.skipIf(!antigravityToken)("should handle tool calling", { retry: 3 }, async () => {
+			await handleToolCall(llm, { apiKey: antigravityToken });
+		});
+
+		it.skipIf(!antigravityToken)("should handle streaming", { retry: 3 }, async () => {
+			await handleStreaming(llm, { apiKey: antigravityToken });
+		});
+
+		it.skipIf(!antigravityToken)("should handle thinking with thinkingLevel", { retry: 3 }, async () => {
+			const { ThinkingLevel } = await import("@google/genai");
+			// gemini-3-flash supports all four levels: MINIMAL, LOW, MEDIUM, HIGH
+			await handleThinking(llm, {
+				apiKey: antigravityToken,
+				thinking: { enabled: true, level: ThinkingLevel.LOW },
+			});
+		});
+
+		it.skipIf(!antigravityToken)("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
+			const { ThinkingLevel } = await import("@google/genai");
+			await multiTurn(llm, { apiKey: antigravityToken, thinking: { enabled: true, level: ThinkingLevel.MEDIUM } });
+		});
+
+		it.skipIf(!antigravityToken)("should handle image input", { retry: 3 }, async () => {
+			await handleImage(llm, { apiKey: antigravityToken });
+		});
+	});
+
+	describe("Google Antigravity Provider (gemini-3-pro-high with thinkingLevel)", () => {
+		const llm = getModel("google-antigravity", "gemini-3-pro-high");
+
+		it.skipIf(!antigravityToken)("should handle thinking with thinkingLevel HIGH", { retry: 3 }, async () => {
+			const { ThinkingLevel } = await import("@google/genai");
+			// gemini-3-pro only supports LOW/HIGH
+			await handleThinking(llm, {
+				apiKey: antigravityToken,
+				thinking: { enabled: true, level: ThinkingLevel.HIGH },
+			});
+		});
+	});
+
+	describe("Google Antigravity Provider (claude-sonnet-4-5)", () => {
+		const llm = getModel("google-antigravity", "claude-sonnet-4-5");
+
+		it.skipIf(!antigravityToken)("should complete basic text generation", { retry: 3 }, async () => {
+			await basicTextGeneration(llm, { apiKey: antigravityToken });
+		});
+
+		it.skipIf(!antigravityToken)("should handle tool calling", { retry: 3 }, async () => {
+			await handleToolCall(llm, { apiKey: antigravityToken });
+		});
+
+		it.skipIf(!antigravityToken)("should handle streaming", { retry: 3 }, async () => {
+			await handleStreaming(llm, { apiKey: antigravityToken });
+		});
+
+		it.skipIf(!antigravityToken)("should handle thinking", { retry: 3 }, async () => {
+			// claude-sonnet-4-5 has reasoning: false, use claude-sonnet-4-5-thinking
+			const thinkingModel = getModel("google-antigravity", "claude-sonnet-4-5-thinking");
+			await handleThinking(thinkingModel, {
+				apiKey: antigravityToken,
+				thinking: { enabled: true, budgetTokens: 4096 },
+			});
+		});
+
+		it.skipIf(!antigravityToken)("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
+			const thinkingModel = getModel("google-antigravity", "claude-sonnet-4-5-thinking");
+			await multiTurn(thinkingModel, { apiKey: antigravityToken, thinking: { enabled: true, budgetTokens: 4096 } });
+		});
+
+		it.skipIf(!antigravityToken)("should handle image input", { retry: 3 }, async () => {
+			await handleImage(llm, { apiKey: antigravityToken });
 		});
 	});
 
@@ -725,7 +866,7 @@ describe("Generate E2E Tests", () => {
 				console.log("Pulling gpt-oss:20b model for Ollama tests...");
 				try {
 					execSync("ollama pull gpt-oss:20b", { stdio: "inherit" });
-				} catch (e) {
+				} catch (_e) {
 					console.warn("Failed to pull gpt-oss:20b model, tests will be skipped");
 					return;
 				}
@@ -781,23 +922,23 @@ describe("Generate E2E Tests", () => {
 			}
 		});
 
-		it("should complete basic text generation", async () => {
+		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm, { apiKey: "test" });
 		});
 
-		it("should handle tool calling", async () => {
+		it("should handle tool calling", { retry: 3 }, async () => {
 			await handleToolCall(llm, { apiKey: "test" });
 		});
 
-		it("should handle streaming", async () => {
+		it("should handle streaming", { retry: 3 }, async () => {
 			await handleStreaming(llm, { apiKey: "test" });
 		});
 
-		it("should handle thinking mode", async () => {
+		it("should handle thinking mode", { retry: 3 }, async () => {
 			await handleThinking(llm, { apiKey: "test", reasoningEffort: "medium" });
 		});
 
-		it("should handle multi-turn with thinking and tools", async () => {
+		it("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
 			await multiTurn(llm, { apiKey: "test", reasoningEffort: "medium" });
 		});
 	});

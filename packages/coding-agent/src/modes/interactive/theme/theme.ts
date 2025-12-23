@@ -4,7 +4,7 @@ import type { EditorTheme, MarkdownTheme, SelectListTheme } from "@mariozechner/
 import { type Static, Type } from "@sinclair/typebox";
 import { TypeCompiler } from "@sinclair/typebox/compiler";
 import chalk from "chalk";
-import { highlight } from "cli-highlight";
+import { highlight, supportsLanguage } from "cli-highlight";
 import { getCustomThemesDir, getThemesDir } from "../../../config.js";
 
 // ============================================================================
@@ -534,7 +534,7 @@ export function initTheme(themeName?: string, enableWatcher: boolean = false): v
 		if (enableWatcher) {
 			startThemeWatcher();
 		}
-	} catch (error) {
+	} catch (_error) {
 		// Theme is invalid - fall back to dark theme silently
 		currentThemeName = "dark";
 		theme = loadTheme("dark");
@@ -598,7 +598,7 @@ function startThemeWatcher(): void {
 						if (onThemeChangeCallback) {
 							onThemeChangeCallback();
 						}
-					} catch (error) {
+					} catch (_error) {
 						// Ignore errors (file might be in invalid state while being edited)
 					}
 				}, 100);
@@ -619,7 +619,7 @@ function startThemeWatcher(): void {
 				}, 100);
 			}
 		});
-	} catch (error) {
+	} catch (_error) {
 		// Ignore errors starting watcher
 	}
 }
@@ -673,8 +673,10 @@ function getCliHighlightTheme(t: Theme): CliHighlightTheme {
  * Returns array of highlighted lines.
  */
 export function highlightCode(code: string, lang?: string): string[] {
+	// Validate language before highlighting to avoid stderr spam from cli-highlight
+	const validLang = lang && supportsLanguage(lang) ? lang : undefined;
 	const opts = {
-		language: lang,
+		language: validLang,
 		ignoreIllegals: true,
 		theme: getCliHighlightTheme(theme),
 	};
@@ -773,8 +775,10 @@ export function getMarkdownTheme(): MarkdownTheme {
 		underline: (text: string) => theme.underline(text),
 		strikethrough: (text: string) => chalk.strikethrough(text),
 		highlightCode: (code: string, lang?: string): string[] => {
+			// Validate language before highlighting to avoid stderr spam from cli-highlight
+			const validLang = lang && supportsLanguage(lang) ? lang : undefined;
 			const opts = {
-				language: lang,
+				language: validLang,
 				ignoreIllegals: true,
 				theme: getCliHighlightTheme(theme),
 			};

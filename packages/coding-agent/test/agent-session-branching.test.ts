@@ -56,11 +56,8 @@ describe.skipIf(!API_KEY)("AgentSession branching", () => {
 			},
 		});
 
-		sessionManager = new SessionManager(false);
-		if (noSession) {
-			sessionManager.disable();
-		}
-		const settingsManager = new SettingsManager(tempDir);
+		sessionManager = noSession ? SessionManager.inMemory() : SessionManager.create(tempDir);
+		const settingsManager = SettingsManager.create(tempDir, tempDir);
 
 		session = new AgentSession({
 			agent,
@@ -89,7 +86,7 @@ describe.skipIf(!API_KEY)("AgentSession branching", () => {
 		// Branch from the first message
 		const result = await session.branch(userMessages[0].entryIndex);
 		expect(result.selectedText).toBe("Say hello");
-		expect(result.skipped).toBe(false);
+		expect(result.cancelled).toBe(false);
 
 		// After branching, conversation should be empty (branched before the first message)
 		expect(session.messages.length).toBe(0);
@@ -119,7 +116,7 @@ describe.skipIf(!API_KEY)("AgentSession branching", () => {
 		// Branch from the first message
 		const result = await session.branch(userMessages[0].entryIndex);
 		expect(result.selectedText).toBe("Say hi");
-		expect(result.skipped).toBe(false);
+		expect(result.cancelled).toBe(false);
 
 		// After branching, conversation should be empty
 		expect(session.messages.length).toBe(0);

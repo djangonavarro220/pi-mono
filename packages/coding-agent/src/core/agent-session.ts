@@ -21,11 +21,11 @@ import { type BashResult, executeBash as executeBashCommand } from "./bash-execu
 import { calculateContextTokens, compact, shouldCompact } from "./compaction.js";
 import type { LoadedCustomTool, SessionEvent as ToolSessionEvent } from "./custom-tools/index.js";
 import { exportSessionToHtml } from "./export-html.js";
-import type { BranchEventResult, HookRunner, TurnEndEvent, TurnStartEvent } from "./hooks/index.js";
+import type { HookRunner, SessionEventResult, TurnEndEvent, TurnStartEvent } from "./hooks/index.js";
 import type { BashExecutionMessage } from "./messages.js";
 import { getApiKeyForModel, getAvailableModels } from "./model-config.js";
 import { loadSessionFromEntries, type SessionManager } from "./session-manager.js";
-import type { SettingsManager } from "./settings-manager.js";
+import type { SettingsManager, SkillsSettings } from "./settings-manager.js";
 import { expandSlashCommand, type FileSlashCommand } from "./slash-commands.js";
 
 /** Session-specific events that extend the core AgentEvent */
@@ -55,6 +55,7 @@ export interface AgentSessionConfig {
 	hookRunner?: HookRunner | null;
 	/** Custom tools for session lifecycle events */
 	customTools?: LoadedCustomTool[];
+	skillsSettings?: Required<SkillsSettings>;
 }
 
 /** Options for AgentSession.prompt() */
@@ -148,6 +149,8 @@ export class AgentSession {
 	// Custom tools for session lifecycle
 	private _customTools: LoadedCustomTool[] = [];
 
+	private _skillsSettings: Required<SkillsSettings> | undefined;
+
 	constructor(config: AgentSessionConfig) {
 		this.agent = config.agent;
 		this.sessionManager = config.sessionManager;
@@ -156,6 +159,7 @@ export class AgentSession {
 		this._fileCommands = config.fileCommands ?? [];
 		this._hookRunner = config.hookRunner ?? null;
 		this._customTools = config.customTools ?? [];
+		this._skillsSettings = config.skillsSettings;
 	}
 
 	// =========================================================================
@@ -197,11 +201,6 @@ export class AgentSession {
 		// Handle session persistence
 		if (event.type === "message_end") {
 			this.sessionManager.saveMessage(event.message);
-
-			// Initialize session after first user+assistant exchange
-			if (this.sessionManager.shouldInitializeSession(this.agent.state.messages)) {
-				this.sessionManager.startSession(this.agent.state);
-			}
 
 			// Track assistant message for auto-compaction (checked on agent_end)
 			if (event.message.role === "assistant") {
@@ -385,7 +384,7 @@ export class AgentSession {
 
 	/** Current session file path, or null if sessions are disabled */
 	get sessionFile(): string | null {
-		return this.sessionManager.isEnabled() ? this.sessionManager.getSessionFile() : null;
+		return this.sessionManager.isPersisted() ? this.sessionManager.getSessionFile() : null;
 	}
 
 	/** Current session ID */
@@ -485,6 +484,10 @@ export class AgentSession {
 		return this._queuedMessages;
 	}
 
+	get skillsSettings(): Required<SkillsSettings> | undefined {
+		return this._skillsSettings;
+	}
+
 	/**
 	 * Abort current operation and wait for agent to become idle.
 	 */
@@ -498,9 +501,26 @@ export class AgentSession {
 	 * Reset agent and session to start fresh.
 	 * Clears all messages and starts a new session.
 	 * Listeners are preserved and will continue receiving events.
+	 * @returns true if reset completed, false if cancelled by hook
 	 */
-	async reset(): Promise<void> {
+	async reset(): Promise<boolean> {
 		const previousSessionFile = this.sessionFile;
+		const entries = this.sessionManager.loadEntries();
+
+		// Emit before_clear event (can be cancelled)
+		if (this._hookRunner?.hasHandlers("session")) {
+			const result = (await this._hookRunner.emit({
+				type: "session",
+				entries,
+				sessionFile: this.sessionFile,
+				previousSessionFile: null,
+				reason: "before_clear",
+			})) as SessionEventResult | undefined;
+
+			if (result?.cancel) {
+				return false;
+			}
+		}
 
 		this._disconnectFromAgent();
 		await this.abort();
@@ -523,6 +543,7 @@ export class AgentSession {
 
 		// Emit session event to custom tools
 		await this._emitToolSessionEvent("clear", previousSessionFile);
+		return true;
 	}
 
 	// =========================================================================
@@ -1088,11 +1109,6 @@ export class AgentSession {
 
 				// Save to session
 				this.sessionManager.saveMessage(bashMessage);
-
-				// Initialize session if needed
-				if (this.sessionManager.shouldInitializeSession(this.agent.state.messages)) {
-					this.sessionManager.startSession(this.agent.state);
-				}
 			}
 
 			return result;
@@ -1133,11 +1149,6 @@ export class AgentSession {
 			this.sessionManager.saveMessage(bashMessage);
 		}
 
-		// Initialize session if needed
-		if (this.sessionManager.shouldInitializeSession(this.agent.state.messages)) {
-			this.sessionManager.startSession(this.agent.state);
-		}
-
 		this._pendingBashMessages = [];
 	}
 
@@ -1149,9 +1160,26 @@ export class AgentSession {
 	 * Switch to a different session file.
 	 * Aborts current operation, loads messages, restores model/thinking.
 	 * Listeners are preserved and will continue receiving events.
+	 * @returns true if switch completed, false if cancelled by hook
 	 */
-	async switchSession(sessionPath: string): Promise<void> {
+	async switchSession(sessionPath: string): Promise<boolean> {
 		const previousSessionFile = this.sessionFile;
+		const oldEntries = this.sessionManager.loadEntries();
+
+		// Emit before_switch event (can be cancelled)
+		if (this._hookRunner?.hasHandlers("session")) {
+			const result = (await this._hookRunner.emit({
+				type: "session",
+				entries: oldEntries,
+				sessionFile: this.sessionFile,
+				previousSessionFile: null,
+				reason: "before_switch",
+			})) as SessionEventResult | undefined;
+
+			if (result?.cancel) {
+				return false;
+			}
+		}
 
 		this._disconnectFromAgent();
 		await this.abort();
@@ -1198,18 +1226,19 @@ export class AgentSession {
 		}
 
 		this._reconnectToAgent();
+		return true;
 	}
 
 	/**
 	 * Create a branch from a specific entry index.
-	 * Emits branch event to hooks, which can control the branch behavior.
+	 * Emits before_branch/branch session events to hooks.
 	 *
 	 * @param entryIndex Index into session entries to branch from
 	 * @returns Object with:
 	 *   - selectedText: The text of the selected user message (for editor pre-fill)
-	 *   - skipped: True if a hook requested to skip conversation restore
+	 *   - cancelled: True if a hook cancelled the branch
 	 */
-	async branch(entryIndex: number): Promise<{ selectedText: string; skipped: boolean }> {
+	async branch(entryIndex: number): Promise<{ selectedText: string; cancelled: boolean }> {
 		const previousSessionFile = this.sessionFile;
 		const entries = this.sessionManager.loadEntries();
 		const selectedEntry = entries[entryIndex];
@@ -1220,19 +1249,23 @@ export class AgentSession {
 
 		const selectedText = this._extractUserMessageText(selectedEntry.message.content);
 
-		// Emit branch event to hooks
-		let hookResult: BranchEventResult | undefined;
-		if (this._hookRunner?.hasHandlers("branch")) {
-			hookResult = (await this._hookRunner.emit({
-				type: "branch",
-				targetTurnIndex: entryIndex,
-				entries,
-			})) as BranchEventResult | undefined;
-		}
+		let skipConversationRestore = false;
 
-		// If hook says skip conversation restore, don't branch
-		if (hookResult?.skipConversationRestore) {
-			return { selectedText, skipped: true };
+		// Emit before_branch event (can be cancelled)
+		if (this._hookRunner?.hasHandlers("session")) {
+			const result = (await this._hookRunner.emit({
+				type: "session",
+				entries,
+				sessionFile: this.sessionFile,
+				previousSessionFile: null,
+				reason: "before_branch",
+				targetTurnIndex: entryIndex,
+			})) as SessionEventResult | undefined;
+
+			if (result?.cancel) {
+				return { selectedText, cancelled: true };
+			}
+			skipConversationRestore = result?.skipConversationRestore ?? false;
 		}
 
 		// Create branched session (returns null in --no-session mode)
@@ -1247,7 +1280,7 @@ export class AgentSession {
 		const newEntries = this.sessionManager.loadEntries();
 		const loaded = loadSessionFromEntries(newEntries);
 
-		// Emit session event to hooks (in --no-session mode, both files are null)
+		// Emit branch event to hooks (after branch completes)
 		if (this._hookRunner) {
 			this._hookRunner.setSessionFile(newSessionFile);
 			await this._hookRunner.emit({
@@ -1255,16 +1288,19 @@ export class AgentSession {
 				entries: newEntries,
 				sessionFile: newSessionFile,
 				previousSessionFile,
-				reason: "switch",
+				reason: "branch",
+				targetTurnIndex: entryIndex,
 			});
 		}
 
 		// Emit session event to custom tools (with reason "branch")
 		await this._emitToolSessionEvent("branch", previousSessionFile);
 
-		this.agent.replaceMessages(loaded.messages);
+		if (!skipConversationRestore) {
+			this.agent.replaceMessages(loaded.messages);
+		}
 
-		return { selectedText, skipped: false };
+		return { selectedText, cancelled: false };
 	}
 
 	/**
